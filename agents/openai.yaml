@@ -1,5 +1,5 @@
 interface:
-  display_name: "PPT 模板工作台"
+  display_name: "ppt-fit"
   short_description: "保留原 PPT 模板样式 自动选用页面和文字框 替换文字图片并检查保真"
   default_prompt: "使用 $ppt-template-workbench 按我给的 PPT 模板填入我们的材料 保留原有格式 字体风格及有意强调 优先复用模板页面 文字框与装饰 并替换图片 缺字体先查我的字体资源库按需补装 检查字体无意混杂和居中 不固定字体搭配"
 policy:
