@@ -1,0 +1,53 @@
+{
+  "repository": "https://github.com/byungjunjang/slide-master",
+  "commit": "f2d9fefca2e7883856a563814402e842b6573400",
+  "license": "MIT",
+  "files": {
+    "console_encoding.py": "c2a25e26e8d10e508cd2bffa86fba0fad2340d54ea96c14bfd7caa68bfbf342f",
+    "LICENSE.slide-master.txt": "cd9cf27f52d3c336dd42e13f4a1df453da118e25e15520bbe02f91d75531e91b",
+    "pptx_animations.py": "485ad46b8aa9edfda6504aa80ec292218183d624b16a8a67dcc849219bbd3cc3",
+    "pptx_transitions.py": "a82e8ca216bb692a51b22a394c1a0488bdcbf319f2c769088279874cda28cbc9",
+    "svg_to_pptx.py": "3b59353c86b334f164965d08a4dd1f037174960c23ad22644fd3f6730db8d7da",
+    "template_fill_pptx/analyzer.py": "a1ddd571817a5df540ae32aea8a535987dff2761dc788401f5a6027f6cdf282f",
+    "template_fill_pptx/applier.py": "f01d628e171aa72541e6ce68058f5a54465c3f0be93c0ee7608d339dac7c8172",
+    "template_fill_pptx/chart_fill.py": "3dc785d7231a629b061e4607a2c072a3d213b79ec7d39d5f2333d33f58989466",
+    "template_fill_pptx/chart_read.py": "769a24fdc65d85639327955d927ff1e65009895d86f60fd518abbf7186ad1277",
+    "template_fill_pptx/checker.py": "f252ff5cd85bd56c9a9d9661233a6f8c16dae2b25a1725b09f53829672fbda16",
+    "template_fill_pptx/cli.py": "cb7dc2978ffab10ebe42cf4f93593a47363289048bbf5b48b19149dd3f02072a",
+    "template_fill_pptx/clone.py": "d147043a6f8b7b465339ccb7d7cfe1413ee2e1aa93a17cbdce3ba87a9cde806c",
+    "template_fill_pptx/diagram_read.py": "4eb622b7a39fdce48221840fcbeed1ce68f94388dda9b93b71684a1d7efd95f4",
+    "template_fill_pptx/edit_safety.py": "874988b7e897ebc2eac69b54b7d0ec1ebb6c9a9f3293278575072105685d5158",
+    "template_fill_pptx/notes.py": "99de5c8f15550dafcf10cded5cdaa4d16ddd917d6c188dcc90c9741918331ffd",
+    "template_fill_pptx/ooxml.py": "394c3b433164004baef5d6857d73a8897695a3aa6c3cc04f28b2e5e031d3068a",
+    "template_fill_pptx/package.py": "34573a1d6155709ce7fbbd2da89934deb314ffe9f4d834bf4722d46af5578ae6",
+    "template_fill_pptx/scaffolder.py": "05043ef9acb84836c327129e863139e286b40be429a0213d2dd741d310b1fbd3",
+    "template_fill_pptx/selectors.py": "d1512b9afa718a32e108799949d67f7310994a5d9c1292291fcc67893f8d96df",
+    "template_fill_pptx/table_fill.py": "4babb818b2b286cbcd62ac92019c9001ad44e3f916ddf31e680d9048473ac2a6",
+    "template_fill_pptx/text_fill.py": "8171af13752d44cfe226ecfed159802d658e16dc86fbfab8f5efc4bfa22e2203",
+    "template_fill_pptx/transitions.py": "3071b003bcb1a4641a23df3d690e1688ac5bd9798c2fa4ae54751a4c24a1af8b",
+    "template_fill_pptx/validator.py": "b5123d42956b22f903d9e46834a76ecfbf456c119cdc63ce8b940fcc24d20145",
+    "template_fill_pptx/__init__.py": "64d603d6b2423b8fcac432133efbf6fbe3deba2b5d32a42323c8636920b9803b"
+  },
+  "local_adaptations": {
+    "template_fill_pptx/__init__.py": "Minimal package init; no unused upstream CLI side effects",
+    "template_fill_pptx/notes.py": "Preserve existing notes; refuse new notes instead of stripping source notes",
+    "template_fill_pptx/applier.py": "Clone source notes per slide through notes_preserve adapter",
+    "template_fill_pptx/clone.py": "Clone unchanged chart and embedded workbook dependencies independently for reused pages"
+  },
+  "adapter_files": [
+    "notes_preserve.py"
+  ],
+  "adapted_sha256": {
+    "template_fill_pptx/__init__.py": "efb07273f2808a3ae985153e6cf8fac86c83134557a7cce67749db2e0e7d06a3",
+    "template_fill_pptx/notes.py": "a3437ef6506fabe0170fdf958f0dd0c1edaa14292d13b2f907a8267bc4cbe2ac",
+    "template_fill_pptx/applier.py": "75dad96ea8c46ccc5701ffcac9ba6b1b7a195cf26d2959815e6112fcc16cca45",
+    "template_fill_pptx/clone.py": "6d330fbeb9f7341bdc2305a75868db77c3d8c2bb0b11b05ee3fe029020e040ff",
+    "notes_preserve.py": "c5f05dfbd5aa4c0e26a987cdc2e21854c9dde8fb09f8097544ec1d10129ed2ab"
+  },
+  "excluded_unused_files": [
+    "svg_to_pptx.py",
+    "template_fill_pptx/cli.py",
+    "template_fill_pptx/scaffolder.py",
+    "template_fill_pptx/validator.py"
+  ]
+}

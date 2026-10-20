@@ -1,0 +1,9 @@
+{
+  "name": "ppt-workbench-automizer-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pptx-automizer": "0.9.4"
+  }
+}

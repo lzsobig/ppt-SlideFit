@@ -1,0 +1,20 @@
+{
+  "integrated_on": "2026-10-20",
+  "pptx_automizer": {
+    "repository": "https://github.com/singerla/pptx-automizer",
+    "version": "0.9.4",
+    "license": "MIT",
+    "registry_integrity": "sha512-WahZ/ejzI9WaMIrNC3e7y7HibhKPExMSpGBusWbXk5XRlqrUzJJ1GyPCrKD2s7XBAxLyJx437GQ9CeWyx4MloA==",
+    "lockfile_sha256": "9c61544576cf9d140a837f354f3db0a8846a49102bf4542506c38ee5735f261a",
+    "role": "optional native-object staging; original target package remains authoritative",
+    "limits_url": "https://singerla.github.io/pptx-automizer/limitations"
+  },
+  "slideagent": {
+    "repository": "https://github.com/XiaoZhou2024/SlideAgent",
+    "role": "architectural inspiration only: structure understanding, source-grounded content mapping, verification",
+    "code_copied": false,
+    "runtime_installed": false,
+    "note": "No license-confirmed code reuse. No database/model API setup added."
+  },
+  "unchanged_core": "slide-master pinned engine in upstream.json; original template preservation remains default"
+}
