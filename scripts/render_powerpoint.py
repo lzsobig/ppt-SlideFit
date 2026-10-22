@@ -3,6 +3,9 @@
 import argparse
 import json
 import sys
+import hashlib
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -48,6 +51,10 @@ def render(pptx, output):
         with tempfile.TemporaryDirectory(prefix='ppt-render-') as tmp:
             copied = Path(tmp) / 'input.pptx'
             shutil.copy2(pptx, copied)
+            snapshot_hash = hashlib.sha256(copied.read_bytes()).hexdigest()
+            with zipfile.ZipFile(copied) as package:
+                source_size = ET.fromstring(package.read('ppt/presentation.xml')).find('{http://schemas.openxmlformats.org/presentationml/2006/main}sldSz')
+                snapshot_canvas = {'width': int(source_size.get('cx')), 'height': int(source_size.get('cy'))}
             deck = app.Presentations.Open(str(copied), ReadOnly=True, Untitled=False, WithWindow=False)
             width, height = float(deck.PageSetup.SlideWidth), float(deck.PageSetup.SlideHeight)
             for i in range(1, deck.Slides.Count + 1):
@@ -79,7 +86,11 @@ def render(pptx, output):
             x, y = (i % columns) * 500 + 10, (i // columns) * 330 + 25
             sheet.paste(thumb, (x, y)); draw.text((x, y - 20), str(i + 1), fill='black')
         sheet.save(output / 'contact-sheet.png')
-        report = {'source': str(pptx), 'slides': count, 'renderer': 'Microsoft PowerPoint', 'issues': issues,
+        report = {'source': str(pptx), 'source_sha256': snapshot_hash,
+                  'source_changed_during_render': hashlib.sha256(pptx.read_bytes()).hexdigest() != snapshot_hash,
+                  'canvas_emu': snapshot_canvas,
+                  'slide_images': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(output.glob('slide-*.png'))},
+                  'slides': count, 'renderer': 'Microsoft PowerPoint', 'issues': issues,
                   'pdf_export': {'created': (output / 'preview.pdf').is_file(), 'warning': pdf_error},
                   'visual_review': 'pending_human_or_model_inspection', 'note': 'Bounds are heuristics; inspect actual slides and original baseline. Animation playback is not tested by static rendering.'}
         (output / 'render-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

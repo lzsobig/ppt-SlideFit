@@ -2,6 +2,9 @@
 """Auxiliary WPS render of a temporary read-only copy; preserve open user decks."""
 import argparse
 import json
+import hashlib
+import zipfile
+import xml.etree.ElementTree as ET
 import shutil
 import tempfile
 from pathlib import Path
@@ -27,6 +30,10 @@ def render(source, output):
         with tempfile.TemporaryDirectory(prefix='wps-render-') as temp:
             target = Path(temp) / 'input.pptx'
             shutil.copy2(source, target)
+            snapshot_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+            with zipfile.ZipFile(target) as package:
+                source_size = ET.fromstring(package.read('ppt/presentation.xml')).find('{http://schemas.openxmlformats.org/presentationml/2006/main}sldSz')
+                snapshot_canvas = {'width': int(source_size.get('cx')), 'height': int(source_size.get('cy'))}
             deck = app.Presentations.Open(str(target), True, False, False)
             count = deck.Slides.Count
             width, height = deck.PageSetup.SlideWidth, deck.PageSetup.SlideHeight
@@ -42,7 +49,11 @@ def render(source, output):
                 x, y = 800 * (index % columns) + 10, 475 * (index // columns) + 25
                 sheet.paste(picture, (x, y)); draw.text((x, y - 20), str(index + 1), fill='black')
         sheet.save(output / 'contact-sheet.png')
-        result = {'source': str(source), 'renderer': 'WPS Presentation', 'slides': count,
+        result = {'source': str(source), 'source_sha256': snapshot_hash,
+                  'source_changed_during_render': hashlib.sha256(source.read_bytes()).hexdigest() != snapshot_hash,
+                  'canvas_emu': snapshot_canvas,
+                  'slide_images': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(output.glob('slide-*.png'))},
+                  'renderer': 'WPS Presentation', 'slides': count,
                   'read_only_temp_copy': True, 'visual_review': 'pending', 'animation_playback': 'not_tested'}
         (output / 'render-report.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         return result

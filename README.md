@@ -8,13 +8,16 @@
 
 - 分析原有页面、文字框、富文本、图片框、表格和图表
 - 按材料选择与复用模板页面，替换文字和图片，保留母版、装饰、动画和切换
+- 同一份 PPT 建立带上下文预览的组件目录，看图标注用途后按内容类型和条目数检索，复用原生组并显式平移
 - 避免新文字机械继承旧片段造成字体混杂，按原稿有意强调进行映射
 - 检查字体家族和新字符覆盖，支持用户指定字体资源库的按需补装流程
 - 显式修正字体、对齐与局部文本框，记录审计结果
 - 使用 PowerPoint 和可选 WPS 导出静态预览，支持逐页视觉检查
 - 可选 pptx-automizer 后端用于受支持对象的跨模板借用
+- 科研材料补充证据、图表、引用和公式检查，继续沿用用户模板
 
-字体库查找和安装是 skill 指导的操作流程，不是已经实现的一键字体安装器；版式推荐也需要结合实际预览判断。
+字体预检与 Windows 当前用户单文件安装由 `scripts/fonts.py` 提供，可选依赖在 `scripts/requirements-fonts.txt`。网络查找和下载仍由模型按实际来源执行；版式推荐也需要结合实际预览判断。
+组件语义标签由模型或人工查看原页后填写，脚本不会自动理解任意 PPT 的组件用途，也不自动重排或避让。优先原页面，同稿组件补充，其次才考虑其他模板。
 
 ## 安装为 Codex skill
 
@@ -54,6 +57,8 @@ python scripts/render_wps.py exports/filled.pptx -o validation/wps
 
 ```powershell
 python tests/test_typography.py
+python tests/test_fonts.py
+python tests/test_components.py --output .work/component-test
 python tests/test_workbench.py --output .work/core-test
 python tests/test_fusion.py --output .work/fusion-test
 ```
@@ -61,6 +66,9 @@ python tests/test_fusion.py --output .work/fusion-test
 结构校验、原对象保真审计、Office 能打开和逐页视觉验收是不同结论。静态导出不代表动画播放已验证。SmartArt、特殊图表和复杂效果有编辑限制，见 [检查规范](references/verification.md) 和 [对象导入](references/object-import.md)。
 
 当前方案已经过合成样例验证，以及四页实际模板的 PowerPoint/WPS 静态导出检查；未对任意模板作兼容性保证。
+同稿组件升级另用实际 17 页模板建立对象清单，并对跨页组合稿执行 PowerPoint/WPS 静态检查。字体注册安装有合成字体和 mock 回归；实际模板的缺字体会单独报告，不能把此回归测试当成所有字体都已补齐。
+
+同稿组件流程见 [组件目录与组合](references/components.md)，科研任务见 [科研模板模式](references/scientific-template.md)。每份交付仍需核对材料并逐页验收，不能用结构通过代替视觉检查。
 
 ## 数据与第三方来源
 

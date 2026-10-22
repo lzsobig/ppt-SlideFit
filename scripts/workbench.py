@@ -227,26 +227,80 @@ def replace_image(data, part, root, edit, plan_dir):
     data['[Content_Types].xml'] = dump_xml(ct)
 
 
+def borrow_reasons(source_root, node, package=None, part=None):
+    """Return structural reasons why a same-deck component cannot be borrowed."""
+    reasons = []
+    if node.getparent().tag != f'{{{P}}}spTree':
+        reasons.append('not_top_level_component')
+    if X.QName(node).localname not in {'sp', 'pic', 'grpSp'}:
+        reasons.append('unsupported_object_type')
+    if node.xpath('.//p:graphicFrame|.//p:cxnSp|.//p:contentPart|.//mc:AlternateContent', namespaces=dict(NS, mc='http://schemas.openxmlformats.org/markup-compatibility/2006')):
+        reasons.append('complex_dependency_graph')
+    if node.xpath('.//p:ph|.//a:fld|.//a:hlinkClick|.//a:hlinkMouseOver', namespaces=NS):
+        reasons.append('placeholder_field_or_hyperlink')
+    ids = set(node.xpath('.//p:cNvPr/@id', namespaces=NS))
+    targets = set(source_root.xpath('.//p:timing//@spid', namespaces=NS))
+    if ids & targets:
+        reasons.append('animated_component_reuse_full_page')
+    if package is not None and part is not None:
+        rels = xml(package[rels_name(part)]) if rels_name(part) in package else []
+        for attrnode in node.iter():
+            for key, value in attrnode.attrib.items():
+                if not key.startswith(f'{{{R}}}'):
+                    continue
+                rel = next((r for r in rels if r.get('Id') == value), None)
+                if rel is None or not rel.get('Type', '').endswith('/image') or rel.get('TargetMode') == 'External':
+                    reasons.append('unsupported_or_external_relationship')
+                elif resolve(part, rel.get('Target')) not in package:
+                    reasons.append('missing_image_resource')
+    return reasons
+
+
 def borrow_object(data, source_data, source_refs, root, part, edit):
-    """Borrow simple same-template shapes; exclude animation/connector ID graphs."""
+    """Borrow native same-deck groups without rebuilding the destination page."""
     source_number = int(edit['source_slide'])
     if not 1 <= source_number <= len(source_refs):
         raise ValueError('Borrow source_slide is outside the template')
     source_root = xml(source_data[source_refs[source_number - 1].part_name])
     node = target_object(source_root, edit, int(edit['source_slide']))
-    if X.QName(node).localname not in {'sp', 'pic'} or node.getparent().tag != f'{{{P}}}spTree':
-        raise ValueError('Borrow supports top-level text/decorative shapes and embedded pictures only')
-    if node.xpath('.//p:ph', namespaces=NS):
-        raise ValueError('Placeholder objects inherit source layout styles; borrow a normal shape or clone the full slide')
-    if node.xpath('.//a:hlinkClick | .//a:hlinkMouseOver', namespaces=NS):
-        raise ValueError('Borrowing hyperlinked objects requires manual handling')
+    srcpart = source_refs[source_number - 1].part_name
+    reasons = borrow_reasons(source_root, node, source_data, srcpart)
+    if reasons:
+        raise ValueError('Cannot borrow component: ' + ', '.join(reasons))
+    from import_objects import inheritance_signature
+    if inheritance_signature(source_data, srcpart) != inheritance_signature(data, part):
+        raise ValueError('Component inherits different theme/layout text styles; reuse a full source page')
     new = copy.deepcopy(node)
-    nv = new.xpath('./*/p:cNvPr', namespaces=NS)[0]
-    new_id = str(max((int(k) for k in objects(root)), default=1) + 1)
-    nv.set('id', new_id)
-    nv.set('name', f"Workbench {new_id} {nv.get('name', '')}")
+    if 'text' in edit or 'node_texts' in edit:
+        replace_text(new, edit)
+    children = edit.get('replacements', [])
+    if children and X.QName(new).localname != 'grpSp':
+        raise ValueError('Child replacements require a grouped component')
+    for child_edit in children:
+        replace_text(target_object(new, child_edit, source_number), child_edit)
+    next_id = max((int(k) for k in objects(root)), default=1) + 1
+    new_id = str(next_id)
+    for nv in new.xpath('.//p:cNvPr', namespaces=NS):
+        nv.set('id', str(next_id))
+        nv.set('name', f"Workbench {next_id} {nv.get('name', '')}")
+        next_id += 1
+    if 'position_emu' in edit:
+        position = edit['position_emu']
+        if not isinstance(position, dict) or set(position) != {'x', 'y'} or any(type(v) is not int or v < 0 for v in position.values()):
+            raise ValueError('position_emu must contain nonnegative integer x/y only; scaling is not supported')
+        xforms = new.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm', namespaces=NS)
+        if len(xforms) != 1:
+            raise ValueError('Component requires an explicit transform for translation')
+        if int(xforms[0].get('rot', '0')) % 21600000:
+            raise ValueError('Rotated component translation requires a visual placement workflow')
+        off, ext = xforms[0].find(f'{{{A}}}off'), xforms[0].find(f'{{{A}}}ext')
+        if off is None or ext is None:
+            raise ValueError('Component transform is incomplete')
+        size = xml(data['ppt/presentation.xml']).find(f'{{{P}}}sldSz')
+        if position['x'] + int(ext.get('cx')) > int(size.get('cx')) or position['y'] + int(ext.get('cy')) > int(size.get('cy')):
+            raise ValueError('Translated component extends beyond the page')
+        off.set('x', str(position['x'])); off.set('y', str(position['y']))
     # Copy image relationships, leaving original media immutable.
-    srcpart = source_refs[int(edit['source_slide']) - 1].part_name
     src_rels = xml(source_data[rels_name(srcpart)]) if rels_name(srcpart) in source_data else X.Element(f'{{{REL}}}Relationships')
     dst_rels = xml(data[rels_name(part)])
     for attrnode in new.iter():
@@ -256,13 +310,34 @@ def borrow_object(data, source_data, source_refs, root, part, edit):
                 if sr is None or not sr.get('Type', '').endswith('/image') or sr.get('TargetMode') == 'External':
                     raise ValueError('Borrow supports embedded image relationships only')
                 media = resolve(srcpart, sr.get('Target'))
-                data[media] = source_data[media]
+                source_ct = xml(source_data['[Content_Types].xml'])
+                override = next((c for c in source_ct if c.tag == f'{{{CT}}}Override' and c.get('PartName') == '/' + media), None)
+                default = next((c for c in source_ct if c.tag == f'{{{CT}}}Default' and c.get('Extension', '').lower() == posixpath.splitext(media)[1][1:].lower()), None)
+                content_type = override.get('ContentType') if override is not None else default.get('ContentType') if default is not None else None
+                if not content_type:
+                    raise ValueError('Borrowed image has no source content type')
+                if media in data and data[media] != source_data[media]:
+                    stem, suffix = posixpath.splitext(media)
+                    counter = 0
+                    alternative = f'{stem}_borrow{new_id}{suffix}'
+                    while alternative in data:
+                        counter += 1
+                        alternative = f'{stem}_borrow{new_id}_{counter}{suffix}'
+                    target_media = alternative
+                else:
+                    target_media = media
+                target_ct = xml(data['[Content_Types].xml'])
+                target_override = next((c for c in target_ct if c.tag == f'{{{CT}}}Override' and c.get('PartName') == '/' + target_media), None)
+                if target_override is not None and target_override.get('ContentType') != content_type:
+                    raise ValueError('Borrowed image content type conflicts with target')
+                if target_override is None:
+                    X.SubElement(target_ct, f'{{{CT}}}Override', PartName='/' + target_media, ContentType=content_type)
+                data['[Content_Types].xml'] = dump_xml(target_ct)
+                data[target_media] = source_data[media]
                 rid = f'rIdBorrow{new_id}_{len(dst_rels)}'
                 rr = X.SubElement(dst_rels, f'{{{REL}}}Relationship')
-                rr.attrib.update({'Id': rid, 'Type': sr.get('Type'), 'Target': posixpath.relpath(media, posixpath.dirname(part))})
+                rr.attrib.update({'Id': rid, 'Type': sr.get('Type'), 'Target': posixpath.relpath(target_media, posixpath.dirname(part))})
                 attrnode.set(key, rid)
-    if 'text' in edit or 'node_texts' in edit:
-        replace_text(new, edit)
     tree = root.find(f'{{{P}}}cSld/{{{P}}}spTree')
     ext = tree.find(f'{{{P}}}extLst')
     tree.insert(list(tree).index(ext) if ext is not None else len(tree), new)

@@ -16,5 +16,34 @@
     "runtime_installed": false,
     "note": "No license-confirmed code reuse. No database/model API setup added."
   },
-  "unchanged_core": "slide-master pinned engine in upstream.json; original template preservation remains default"
+  "unchanged_core": "slide-master pinned engine in upstream.json; original template preservation remains default",
+  "component_workflow_research": {
+    "reviewed_on": "2026-10-22",
+    "code_copied": false,
+    "sources": [
+      {
+        "repository": "https://github.com/Rimagination/easyslides",
+        "files": [
+          "scripts/page_recipe.py",
+          "templates/cards/card_library.json"
+        ],
+        "idea": "Content-shape/item-count matching and capacity validation; our implementation indexes the user native PPTX instead of adopting generated card skins."
+      },
+      {
+        "repository": "https://github.com/icip-cas/PPTAgent",
+        "ref": "v0.2.0",
+        "file": "pptagent/induct.py",
+        "idea": "Reference-slide layout grouping and content-schema extraction; no runtime or external model service installed."
+      },
+      {
+        "repository": "https://github.com/siril9/presentation-skill",
+        "files": [
+          "scripts/style_atom_router.py",
+          "scripts/atomize_corpus.py"
+        ],
+        "idea": "Queryable descriptors and agent-reviewed selections; no imported style corpus or imposed visual family."
+      }
+    ],
+    "boundary": "Original pages remain authoritative; component labels require actual preview inspection; no automatic cross-template redesign."
+  }
 }
