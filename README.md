@@ -13,6 +13,7 @@
 - 避免新文字机械继承旧片段造成字体混杂，按原稿有意强调进行映射
 - 检查字体家族和新字符覆盖，支持用户指定字体资源库的按需补装流程
 - 显式修正字体、对齐与局部文本框，记录审计结果
+- 按需参考样图制作首页艺术字，组合字形、排布和材质；透明 PNG 等比回填标题区域，保护原页其余对象
 - 使用 PowerPoint 和可选 WPS 导出静态预览，支持逐页视觉检查
 - 可选 pptx-automizer 后端用于受支持对象的跨模板借用
 - 科研材料补充证据、图表、引用和公式检查，继续沿用用户模板
@@ -54,11 +55,14 @@ python scripts/render_wps.py exports/filled.pptx -o validation/wps
 
 输出使用新路径，原文件不覆盖。预览目录必须为空，避免把旧截图当成新结果。字体与居中修复方法见 [字体与对齐](references/typography.md)，资源库说明见 [字体资源](references/font-resources.md)。
 
+首页艺术字流程、样式选择和参数见 [首页艺术字](references/cover-art.md)。`cover_art.py inspect` 检查 PNG 透明通道，`cover_art.py apply` 在明确框和对象 ID 后替换原标题；生成由当前可用的图像工具完成，不新增模型依赖。艺术字为独立图片，改字需重新生成；其余原生文字保持原样。
+
 ## 验证与能力边界
 
 ```powershell
 python tests/test_typography.py
 python tests/test_fonts.py
+python tests/test_cover_art.py
 python tests/test_components.py --output .work/component-test
 python tests/test_registry.py --output .work/registry-test
 python tests/test_workbench.py --output .work/core-test

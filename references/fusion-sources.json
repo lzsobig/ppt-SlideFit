@@ -63,5 +63,19 @@
       }
     ],
     "boundary": "No full generator, MCP service, external model or foreign theme dependency added."
+  },
+  "cover_art_research": {
+    "reviewed_on": "2026-10-23",
+    "code_copied": false,
+    "runtime_installed": false,
+    "sources": [
+      {"url": "https://www.adobe.com/learn/firefly/web/ai-generated-text-effects-with-reference-image", "idea": "Separate target glyph/layout structure from style/material reference."},
+      {"url": "https://spectrum.adobe.com/foundations/composition/attention-hierarchy", "idea": "Typographic scale and pairing for hierarchy; do not import the UI design system."},
+      {"url": "https://github.com/tyxsspa/AnyText2", "idea": "Reference text attributes and per-line control."},
+      {"url": "https://github.com/QwenLM/Qwen-Image-2.1", "idea": "Reference editing and native transparent RGBA assets."},
+      {"url": "https://github.com/QwenLM/Qwen-Image-Layered", "idea": "Separate RGBA layers for extracting existing title art."},
+      {"url": "https://www.behance.net/gallery/83195459/Typography-Design-for-Wushang", "idea": "Author-described combination of calligraphy and contemporary lettering; no artwork redistributed."}
+    ],
+    "boundary": "Optional cover title asset only; model tools orchestrated by the agent, no copied code or model dependency; original page preserved except explicitly selected title objects."
   }
 }
