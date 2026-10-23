@@ -6,6 +6,7 @@ import argparse
 import copy
 import hashlib
 import io
+import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -89,13 +90,38 @@ def build(source, output, previews=None, annotation_path=None):
             for shape in node.xpath('descendant-or-self::p:sp', namespaces=w.NS):
                 texts = [t.text or '' for t in shape.xpath('./p:txBody//a:t', namespaces=w.NS)]
                 if texts:
-                    slots.append({'shape_id': shape.xpath('./p:nvSpPr/p:cNvPr/@id', namespaces=w.NS)[0],
+                    paragraphs = [[t.text or '' for t in p.xpath('.//a:t', namespaces=w.NS)] for p in shape.xpath('./p:txBody/a:p', namespaces=w.NS)]
+                    slots.append({'slot_id': 'text_' + shape.xpath('./p:nvSpPr/p:cNvPr/@id', namespaces=w.NS)[0],
+                                  'shape_id': shape.xpath('./p:nvSpPr/p:cNvPr/@id', namespaces=w.NS)[0],
                                   'node_texts': texts, 'source_visual_units': _visual_width(''.join(texts)),
+                                  'paragraphs': paragraphs,
+                                  'accepts_plain_text': all(len(p) == 1 for p in paragraphs if p),
+                                  'formatting_sha256': hashlib.sha256(w.X.tostring(shape)).hexdigest(),
                                   'font_channels': sorted(set(shape.xpath('./p:txBody//a:latin/@typeface|./p:txBody//a:ea/@typeface|./p:txBody//a:cs/@typeface', namespaces=w.NS)))})
+            image_slots = []
+            for picture in node.xpath('descendant-or-self::p:pic', namespaces=w.NS):
+                ident_image = picture.xpath('./p:nvPicPr/p:cNvPr/@id', namespaces=w.NS)[0]
+                supported = False; image_format = None
+                blips = picture.xpath('./p:blipFill/a:blip', namespaces=w.NS)
+                if (blips and not blips[0].get(f'{{{w.R}}}link') and not blips[0].xpath('./a:extLst', namespaces=w.NS)
+                        and not picture.xpath('.//*[local-name()="svgBlip"]', namespaces=w.NS)):
+                    rid = blips[0].get(f'{{{w.R}}}embed')
+                    rels = w.xml(package[w.rels_name(ref.part_name)])
+                    rel = next((r for r in rels if r.get('Id') == rid and r.get('TargetMode') != 'External'), None)
+                    if rel is not None:
+                        try:
+                            with Image.open(io.BytesIO(package[w.resolve(ref.part_name, rel.get('Target'))])) as image:
+                                image_format = image.format
+                                supported = image.format in {'PNG', 'JPEG', 'BMP', 'TIFF', 'GIF'} and not getattr(image, 'is_animated', False)
+                        except (OSError, KeyError, ValueError):
+                            pass
+                image_slots.append({'slot_id': 'image_' + ident_image, 'shape_id': ident_image,
+                                    'edit_supported': supported, 'source_format': image_format,
+                                    'geometry_xml': w.geometry(picture)})
             item = {'component_id': cid, 'source_slide': index, 'shape_id': ident,
                     'source_name': nv[0].get('name'), 'native_type': w.X.QName(node).localname,
                     'box_emu': box, 'page_area_ratio': round(area, 5) if area is not None else None,
-                    'text_slots': slots, 'picture_count': len(node.xpath('descendant-or-self::p:pic', namespaces=w.NS)),
+                    'text_slots': slots, 'image_slots': image_slots, 'picture_count': len(image_slots),
                     'borrow_candidate': not reasons, 'limits': reasons,
                     'semantic_review': 'not_labeled', 'preview': None}
             if cid in annotations:
@@ -121,7 +147,9 @@ def build(source, output, previews=None, annotation_path=None):
                 crop = page.crop((int(box['x'] * sx), int(box['y'] * sy),
                                   max(int(box['x'] * sx) + 1, round((box['x'] + box['width']) * sx)),
                                   max(int(box['y'] * sy) + 1, round((box['y'] + box['height']) * sy)))).convert('RGB')
-            path = asset_dir / f"{item['component_id']}.png"; crop.save(path)
+            # Shape IDs come from input XML, not from trusted filesystem names.
+            safe_name = item['component_id'] if re.fullmatch(r's[0-9]+_sh[0-9]+', item['component_id']) else hashlib.sha256(item['component_id'].encode('utf-8')).hexdigest()
+            path = asset_dir / f"{safe_name}.png"; crop.save(path)
             item['preview'] = str(path.relative_to(output.parent))
             item['preview_kind'] = 'context_crop_not_isolated_render'
             crop.thumbnail((300, 170)); thumbnails.append((item['component_id'], crop))

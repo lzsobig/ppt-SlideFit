@@ -6,6 +6,7 @@ import argparse
 import copy
 import hashlib
 import io
+import importlib.metadata
 import json
 import os
 import posixpath
@@ -188,7 +189,10 @@ def replace_image(data, part, root, edit, plan_dir):
     if blips[0].xpath('./a:extLst', namespaces=NS):
         raise ValueError('Picture has alternate image representations; replace explicitly in PowerPoint')
     image_path = (plan_dir / edit['path']).resolve()
-    with Image.open(image_path) as im:
+    image_bytes = image_path.read_bytes()
+    if edit.get('image_sha256') and hashlib.sha256(image_bytes).hexdigest() != edit['image_sha256']:
+        raise ValueError('Replacement image changed after planning')
+    with Image.open(io.BytesIO(image_bytes)) as im:
         if getattr(im, 'is_animated', False):
             raise ValueError('Animated picture requires explicit manual handling')
         im = ImageOps.exif_transpose(im).convert('RGBA')
@@ -256,7 +260,7 @@ def borrow_reasons(source_root, node, package=None, part=None):
     return reasons
 
 
-def borrow_object(data, source_data, source_refs, root, part, edit):
+def borrow_object(data, source_data, source_refs, root, part, edit, plan_dir=None):
     """Borrow native same-deck groups without rebuilding the destination page."""
     source_number = int(edit['source_slide'])
     if not 1 <= source_number <= len(source_refs):
@@ -280,7 +284,9 @@ def borrow_object(data, source_data, source_refs, root, part, edit):
         replace_text(target_object(new, child_edit, source_number), child_edit)
     next_id = max((int(k) for k in objects(root)), default=1) + 1
     new_id = str(next_id)
+    id_map = {}
     for nv in new.xpath('.//p:cNvPr', namespaces=NS):
+        id_map[nv.get('id')] = str(next_id)
         nv.set('id', str(next_id))
         nv.set('name', f"Workbench {next_id} {nv.get('name', '')}")
         next_id += 1
@@ -338,10 +344,18 @@ def borrow_object(data, source_data, source_refs, root, part, edit):
                 rr = X.SubElement(dst_rels, f'{{{REL}}}Relationship')
                 rr.attrib.update({'Id': rid, 'Type': sr.get('Type'), 'Target': posixpath.relpath(target_media, posixpath.dirname(part))})
                 attrnode.set(key, rid)
+    data[rels_name(part)] = dump_xml(dst_rels)
+    seen_images = set()
+    for image_edit in edit.get('image_edits', []):
+        old_id = str(image_edit.get('shape_id', ''))
+        if old_id not in id_map or old_id in seen_images:
+            raise ValueError('Borrowed image edits require distinct source child shape IDs')
+        seen_images.add(old_id)
+        replace_image(data, part, new, dict(image_edit, shape_id=id_map[old_id], _source_slide=source_number),
+                      Path(plan_dir) if plan_dir is not None else Path.cwd())
     tree = root.find(f'{{{P}}}cSld/{{{P}}}spTree')
     ext = tree.find(f'{{{P}}}extLst')
     tree.insert(list(tree).index(ext) if ext is not None else len(tree), new)
-    data[rels_name(part)] = dump_xml(dst_rels)
     return new_id
 
 
@@ -395,6 +409,9 @@ def apply(source, plan_path, output):
     if output == source or output.exists():
         raise ValueError('Output must be a new file; source and existing outputs are protected')
     plan = read_json(plan_path)
+    if 'registry_binding' in plan:
+        from registry import verify_plan_binding
+        verify_plan_binding(plan)
     if plan.get('source_sha256') != sha(source):
         raise ValueError('Missing or stale source_sha256; analyze the current template first')
     if not plan.get('slides'):
@@ -454,7 +471,7 @@ def apply(source, plan_path, output):
                 replace_text(target_object(root, edit, source_index), edit)
             for edit in item.get('image_edits', []):
                 replace_image(data, ref.part_name, root, dict(edit, _source_slide=source_index), plan_path.parent)
-            borrowed = [borrow_object(data, src_data, source_refs, root, ref.part_name, edit) for edit in item.get('borrow_objects', [])]
+            borrowed = [borrow_object(data, src_data, source_refs, root, ref.part_name, edit, plan_path.parent) for edit in item.get('borrow_objects', [])]
             image_ids = {str(e.get('shape_id') or e['slot_id'].split('_sh')[-1]) for e in item.get('image_edits', [])}
             # Chart frame IDs can change because dependencies are cloned; their frame styling stays checked.
             for ident, old in objects(original).items():
@@ -490,6 +507,12 @@ def doctor():
     automizer_package = Path(__file__).resolve().parents[1] / 'backends/automizer/node_modules/pptx-automizer/package.json'
     result['object_import_backend'] = {'node': shutil.which('node'), 'pptx_automizer': read_json(automizer_package)['version'] if automizer_package.is_file() else None,
                                       'scope': 'optional compatible-object import; core fill does not depend on Node'}
+    try:
+        registry_validator = importlib.metadata.version('jsonschema')
+    except importlib.metadata.PackageNotFoundError:
+        registry_validator = None
+    result['component_registry'] = {'jsonschema': registry_validator, 'tested_version': '4.26.0',
+                                    'scope': 'optional local template cache and parameter contracts; install requirements-registry.txt'}
     if sys.platform == 'win32':
         import winreg
         for hive in [winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER]:

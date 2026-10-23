@@ -45,5 +45,23 @@
       }
     ],
     "boundary": "Original pages remain authoritative; component labels require actual preview inspection; no automatic cross-template redesign."
+  },
+  "registry_upgrade_research": {
+    "reviewed_on": "2026-10-23",
+    "code_copied": false,
+    "new_runtime_dependency": "jsonschema==4.26.0",
+    "sources": [
+      {
+        "repository": "https://github.com/IBM/chuk-mcp-pptx",
+        "file": "src/chuk_mcp_pptx/components/registry.py",
+        "idea": "Discoverable component metadata, typed props, schemas and real variants; our registry stores existing OOXML objects, not Python drawing classes."
+      },
+      {
+        "repository": "https://github.com/alfonsograziano/pptx-gen",
+        "file": "docs/decisions/0001-clone-slide-xml-rather-than-redraw.md",
+        "idea": "Cache reusable source slides, edit the clone rather than redrawing; preserve the current native editor and the whole source support chain."
+      }
+    ],
+    "boundary": "No full generator, MCP service, external model or foreign theme dependency added."
   }
 }

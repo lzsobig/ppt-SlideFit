@@ -13,7 +13,7 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 1. 在任务目录创建独立项目，使用 `sources/`、`analysis/`、`exports/`、`validation/`。把用户输入复制到 sources，保留原件，不移动文件。项目产物不要写进 skill 目录。
 2. 读懂用户材料；提取要保留的结论、数字、单位、图片和引用。输入可为文本、Markdown、Word、PDF 和图片。按格式使用可用的读取工具，保密材料不传第三方网站。
-3. 对提供的 PPTX 执行分析并渲染原稿：
+3. 先检查是否已有与本次模板完整 SHA256 匹配的本地注册记录；命中且哈希校验通过时复用缓存分析和原稿预览，不重复解析。用户指定已入库模板时，可直接使用只读缓存原稿，并在任务中记录 template_id。没有匹配缓存时，对提供的 PPTX 执行分析并渲染原稿：
 
 ```text
 python scripts/workbench.py analyze sources/template.pptx -o analysis/library.json
@@ -22,6 +22,7 @@ python scripts/render_powerpoint.py sources/template.pptx -o validation/original
 
 4. 查看原稿缩略图及候选页，结合 library 的对象、文字片段、段落、图片、表格和图表结构，将材料匹配到合适模板页。材料较多或需要挑版式时，按 [内容与版式匹配](references/content-matching.md) 整理带来源的内容单元，并用 `scripts/recommend.py` 生成候选页与容量提示；模型再结合预览判断。少量明确的替换不必走推荐流程，不能仅靠关键词或文本长度选页。
    原页确需补充局部组件时，按 [同稿组件复用](references/components.md) 建立带预览的对象清单，看原页后标注用途，再按内容类型、条目数和原文字密度检索。优先同一份 PPT 的已有组合，不把结构识别当成自动语义理解，不为组件重做原页面。
+   需要重复使用模板或可靠填充组件时，按 [模板入库与参数注册表](references/registry.md) 缓存完整模板、预览和标注，查询组件 schema 并校验参数后生成原生填充计划。普通文字、富文本和图片槽不能混用；旧材料不能默认作为静态内容保留。
 5. 编写 `analysis/fill-plan.json`，按 [填充接口](references/fill-plan.md) 设置来源哈希、页面顺序和替换内容。记录每页用途及选用理由，材料充分时直接制作，无需强制访谈或逐步确认。
 6. 执行填充，然后实际渲染并检查：
 
