@@ -7,6 +7,8 @@ import hashlib
 import io
 import os
 import shutil
+import struct
+import posixpath
 import sys
 import unicodedata
 from pathlib import Path
@@ -15,6 +17,39 @@ import workbench as w
 
 FONT_EXTENSIONS = {'.ttf', '.otf', '.ttc', '.otc'}
 FONT_KEY = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+
+
+def embedded_fonts(package):
+    """Inspect EOT headers only; never extract or install embedded subsets."""
+    presentation = w.xml(package['ppt/presentation.xml'])
+    relationships = w.xml(package['ppt/_rels/presentation.xml.rels'])
+    rels = {r.get('Id'): r for r in relationships}
+    result = []
+    for entry in presentation.findall(f'{{{w.P}}}embeddedFontLst/{{{w.P}}}embeddedFont'):
+        face = entry.find(f'{{{w.P}}}font')
+        for style in entry:
+            ident = style.get(f'{{{w.R}}}id')
+            if not ident:
+                continue
+            rel = rels.get(ident)
+            record = {'family': face.get('typeface') if face is not None else None,
+                      'style': w.X.QName(style).localname, 'relationship': ident}
+            try:
+                if rel is None or rel.get('TargetMode') == 'External':
+                    raise ValueError('Missing or external embedded font relationship')
+                part = posixpath.normpath(posixpath.join('ppt', rel.get('Target', ''))).lstrip('/')
+                data = package[part]
+                # EOT: size, font size, version, flags; magic WORD at offset 34.
+                if len(data) < 82 or struct.unpack_from('<H', data, 34)[0] != 0x504c:
+                    raise ValueError('Unsupported embedded font format; coverage unknown')
+                size, font_size, version, flags = struct.unpack_from('<4I', data)
+                if size != len(data) or not 0 < font_size <= size or version not in (0x10000, 0x20001, 0x20002):
+                    raise ValueError('Invalid EOT header; coverage unknown')
+                record.update(part=part, flags=flags, subset=bool(flags & 1), compressed=bool(flags & 4))
+            except (KeyError, ValueError, struct.error) as exc:
+                record['error'] = str(exc)
+            result.append(record)
+    return result
 
 
 def font_records(path):
@@ -69,6 +104,7 @@ def scan(source, roots, output):
         raise ValueError('Use a new font report path')
     source = Path(source).resolve(); snapshot = source.read_bytes()
     package = w.entries(io.BytesIO(snapshot))
+    embedded = embedded_fonts(package)
     needed, unresolved = {}, []
     for index, ref in enumerate(w.refs(io.BytesIO(snapshot)), 1):
         root = w.xml(package[ref.part_name])
@@ -119,13 +155,101 @@ def scan(source, roots, output):
             finally:
                 font.close()
         usable = any(m['status'] == 'installed' and not m['missing_characters'] for m in matches)
-        fonts.append({'family': name, 'characters': ''.join(sorted(chars)), 'installed_with_coverage': usable, 'matches': matches})
+        embedded_matches = [e for e in embedded if e['family'] == name]
+        subset_risk = any(e.get('subset') for e in embedded_matches)
+        fonts.append({'family': name, 'characters': ''.join(sorted(chars)), 'installed_with_coverage': usable,
+                      'embedded': embedded_matches, 'embedded_subset_requires_render_review': subset_risk,
+                      'missing_full_font_with_embedded_subset': subset_risk and not usable, 'matches': matches})
     result = {'schema': 'ppt-slidefit-font-preflight.v1', 'source_pptx': str(source), 'source_sha256': hashlib.sha256(snapshot).hexdigest(),
-              'fonts': fonts, 'unresolved_inheritance': unresolved, 'font_read_errors': errors,
+              'fonts': fonts, 'embedded_fonts': embedded, 'unresolved_inheritance': unresolved, 'font_read_errors': errors,
               'ready_for_render_review': bool(fonts) and all(f['installed_with_coverage'] for f in fonts) and not unresolved,
-              'limits': 'Declared native runs only; themes/master/defaults, CS scripts and embedded subset fonts require separate review. Registration/coverage does not prove Office uses the expected face.'}
+              'limits': 'Declared native runs only; themes/master/defaults and CS scripts require separate review. Embedded EOT subset headers are inspected, not decoded. A subset cannot prove new-character coverage. Even with full installed fonts, inspect actual rendering for embedded font precedence.'}
     w.write_json(output, result)
     return result
+
+
+def remap(source, plan_path, output):
+    """Explicit family substitution, preserving run boundaries and all other styling."""
+    from fontTools.ttLib import TTFont
+    source, output = Path(source).resolve(), Path(output).resolve()
+    audit_path = Path(str(output) + '.fonts.json')
+    if output.exists() or audit_path.exists() or output == source:
+        raise ValueError('Use a new PPTX output path')
+    snapshot = source.read_bytes()
+    plan = w.read_json(plan_path)
+    if plan.get('source_sha256') != hashlib.sha256(snapshot).hexdigest():
+        raise ValueError('Stale font replacement plan')
+    mappings = plan.get('mappings')
+    if not isinstance(mappings, list) or not mappings:
+        raise ValueError('Explicit nonempty font mappings required')
+    package = w.entries(io.BytesIO(snapshot))
+    parsed = {name: w.xml(data) for name, data in package.items() if name.endswith('.xml')}
+    known = {node.get('typeface') for root in parsed.values() for node in root.iter() if node.get('typeface')}
+    installed = {w.sha(p) for p in installed_paths()}
+    substitutions, validated = {}, []
+    for mapping in mappings:
+        old, new = mapping.get('from'), mapping.get('to')
+        if not isinstance(old, str) or old not in known or not isinstance(new, str) or not new or new.startswith('+') or old == new or old in substitutions:
+            raise ValueError('Unknown, duplicate or invalid font family mapping')
+        path = Path(mapping['font_file']).resolve()
+        if w.sha(path) not in installed:
+            raise ValueError('Replacement font file must already be installed')
+        index = mapping.get('face_index', 0)
+        records = font_records(path)
+        if type(index) is not int or index < 0 or index >= len(records) or new not in records[index]['names']:
+            raise ValueError('Replacement family does not match font metadata')
+        # Verify inherited/theme text and chart caches conservatively in all dependencies.
+        # Exclude a character only when its run explicitly selects another literal face.
+        chars = set()
+        for root in parsed.values():
+            for text_node in root.xpath('//a:t | //c:strCache//c:v | //c:strLit//c:v',
+                                        namespaces=dict(w.NS, c='http://schemas.openxmlformats.org/drawingml/2006/chart')):
+                run = text_node.getparent()
+                rp = run.find(f'{{{w.A}}}rPr') if run.tag in (f'{{{w.A}}}r', f'{{{w.A}}}fld') else None
+                for char in text_node.text or '':
+                    if char.isspace():
+                        continue
+                    complex_char = unicodedata.bidirectional(char) in {'R', 'AL', 'AN'} or 0x0900 <= ord(char) <= 0x109f or 0x1780 <= ord(char) <= 0x18af
+                    channel = 'cs' if complex_char else ('ea' if ord(char) >= 0x2e80 else 'latin')
+                    node = rp.find(f'{{{w.A}}}{channel}') if rp is not None else None
+                    face = node.get('typeface') if node is not None else None
+                    if not face or face.startswith('+') or face in {old, new}:
+                        chars.add(char)
+        font = TTFont(path, fontNumber=index, lazy=True)
+        try:
+            cmap = font.getBestCmap() or {}
+            missing = ''.join(sorted(c for c in chars if ord(c) not in cmap))
+        finally:
+            font.close()
+        if missing:
+            raise ValueError(f'Replacement font lacks characters: {missing}')
+        substitutions[old] = new
+        validated.append(dict(mapping, font_sha256=w.sha(path), verified_characters=''.join(sorted(chars))))
+    if set(substitutions) & set(substitutions.values()):
+        raise ValueError('Chained font mappings are ambiguous')
+    changes, removed = [], []
+    for name, root in parsed.items():
+        count = 0
+        if name == 'ppt/presentation.xml':
+            for entry in root.findall(f'{{{w.P}}}embeddedFontLst/{{{w.P}}}embeddedFont'):
+                face = entry.find(f'{{{w.P}}}font')
+                if face is not None and face.get('typeface') in set(substitutions) | set(substitutions.values()):
+                    removed.append(face.get('typeface'))
+                    entry.getparent().remove(entry)
+                    count += 1
+        for node in root.iter():
+            if w.X.QName(node).namespace == w.A and node.get('typeface') in substitutions:
+                node.set('typeface', substitutions[node.get('typeface')]); count += 1
+        if count:
+            package[name] = w.dump_xml(root)
+            changes.append({'part': name, 'font_reference_changes': count})
+    # Orphan font data/relationships stay byte-identical; no licensing or binary editing.
+    w.save_package(output, package)
+    report = {'source_sha256': hashlib.sha256(snapshot).hexdigest(), 'output_sha256': w.sha(output),
+              'mappings': validated, 'changed_parts': changes, 'removed_embedded_font_entries': removed,
+              'visual_review': 'pending', 'scope': 'Font family references only; geometry, text and run styles retained'}
+    w.write_json(audit_path, report)
+    return report
 
 
 def install(path):
@@ -237,9 +361,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__); sub = parser.add_subparsers(dest='command', required=True)
     scanner = sub.add_parser('scan'); scanner.add_argument('source'); scanner.add_argument('--resource-root', action='append', default=[]); scanner.add_argument('-o', '--output', required=True)
     installer = sub.add_parser('install'); installer.add_argument('font_file')
+    mapper = sub.add_parser('remap'); mapper.add_argument('source'); mapper.add_argument('plan'); mapper.add_argument('-o', '--output', required=True)
     args = parser.parse_args()
     if args.command == 'scan':
         result = scan(args.source, args.resource_root, args.output)
         print({'families': len(result['fonts']), 'unresolved_runs': len(result['unresolved_inheritance']), 'ready_for_render_review': result['ready_for_render_review']})
+    elif args.command == 'remap':
+        result = remap(args.source, args.plan, args.output)
+        print({'changed_parts': len(result['changed_parts']), 'visual_review': result['visual_review']})
     else:
         print(install(args.font_file))

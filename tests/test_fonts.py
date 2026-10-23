@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import types
+import struct
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -16,10 +17,11 @@ import fonts
 
 def make_font(path):
     builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder(['.notdef', 'A', 'zhong'])
-    builder.setupCharacterMap({ord('A'): 'A', ord('中'): 'zhong'})
+    mapping={c:f'g{c}' for c in list(range(33,127))+[ord('中'),ord('‹'),ord('›')] if c!=ord('B')}
+    builder.setupGlyphOrder(['.notdef']+list(mapping.values()))
+    builder.setupCharacterMap(mapping)
     glyphs = {}
-    for name in ['.notdef', 'A', 'zhong']:
+    for name in ['.notdef']+list(mapping.values()):
         pen = TTGlyphPen(None); pen.moveTo((100, 0)); pen.lineTo((500, 0)); pen.lineTo((500, 700)); pen.lineTo((100, 700)); pen.closePath()
         glyphs[name] = pen.glyph()
     builder.setupGlyf(glyphs); builder.setupHorizontalMetrics({n: (600, 0) for n in glyphs})
@@ -58,6 +60,104 @@ class FontsTests(unittest.TestCase):
             result = fonts.scan(self.make_deck('Aمرحبا', 'complex.pptx'), [], self.root / 'complex.json')
             self.assertFalse(result['ready_for_render_review'])
             self.assertTrue(any(r['channel'] == 'cs' for r in result['unresolved_inheritance']))
+
+    def embed_font(self, path, flags=5, invalid=False):
+        w = fonts.w
+        package = w.entries(path)
+        root = w.xml(package['ppt/presentation.xml'])
+        group = w.X.SubElement(root, f'{{{w.P}}}embeddedFontLst')
+        entry = w.X.SubElement(group, f'{{{w.P}}}embeddedFont')
+        w.X.SubElement(entry, f'{{{w.P}}}font', typeface='SlideFit Synthetic')
+        w.X.SubElement(entry, f'{{{w.P}}}regular', {f'{{{w.R}}}id': 'font-test'})
+        package['ppt/presentation.xml'] = w.dump_xml(root)
+        rels = w.xml(package['ppt/_rels/presentation.xml.rels'])
+        w.X.SubElement(rels, f'{{{w.REL}}}Relationship', Id='font-test', Target='fonts/test.fntdata', Type=w.R+'/font')
+        package['ppt/_rels/presentation.xml.rels'] = w.dump_xml(rels)
+        data = bytearray(100)
+        struct.pack_into('<4I', data, 0, 100, 10, 0x20002, flags)
+        struct.pack_into('<H', data, 34, 0 if invalid else 0x504c)
+        package['ppt/fonts/test.fntdata'] = bytes(data)
+        w.save_package(path, package)
+
+    def test_embedded_subset_is_not_full_coverage(self):
+        path = self.make_deck('A中', 'subset.pptx'); self.embed_font(path)
+        with patch.object(fonts, 'installed_paths', return_value=[]):
+            result = fonts.scan(path, [], self.root/'subset.json')
+        self.assertTrue(result['fonts'][0]['missing_full_font_with_embedded_subset'])
+        self.assertFalse(result['ready_for_render_review'])
+        self.assertEqual(result['embedded_fonts'][0]['flags'], 5)
+
+    def test_compression_is_not_subset_and_invalid_header_is_unknown(self):
+        path = self.make_deck('A', 'compressed.pptx'); self.embed_font(path, flags=4)
+        self.assertFalse(fonts.embedded_fonts(fonts.w.entries(path))[0]['subset'])
+        path = self.make_deck('A', 'invalid.pptx'); self.embed_font(path, invalid=True)
+        self.assertIn('error', fonts.embedded_fonts(fonts.w.entries(path))[0])
+
+    def test_remap_keeps_style_text_and_resources(self):
+        w=fonts.w
+        path=self.make_deck('A中', 'remap.pptx'); self.embed_font(path)
+        before=w.entries(path); part=w.refs(path)[0].part_name
+        root=w.xml(before[part]); rp=root.xpath('//a:rPr',namespaces=w.NS)[0]
+        rp.set('b','1'); rp.set('i','1'); rp.set('sz','3100')
+        before[part]=w.dump_xml(root); w.save_package(path,before)
+        plan=self.root/'mapping.json'
+        w.write_json(plan, {'source_sha256':w.sha(path),'mappings':[{'from':'SlideFit Synthetic','to':'SlideFit Synthetic Regular','font_file':str(self.file)}]})
+        output=self.root/'out.pptx'
+        with patch.object(fonts,'installed_paths',return_value=[self.file]):
+            result=fonts.remap(path,plan,output)
+        after=w.entries(output)
+        self.assertEqual(before['ppt/fonts/test.fntdata'],after['ppt/fonts/test.fntdata'])
+        changed=w.xml(after[part]); actual=changed.xpath('//a:rPr',namespaces=w.NS)[0]
+        self.assertEqual(dict(rp.attrib),dict(actual.attrib))
+        self.assertEqual(root.xpath('//a:t/text()',namespaces=w.NS),changed.xpath('//a:t/text()',namespaces=w.NS))
+        self.assertEqual(result['removed_embedded_font_entries'],['SlideFit Synthetic'])
+        for node in changed.iter():
+            if node.get('typeface')=='SlideFit Synthetic Regular': node.set('typeface','SlideFit Synthetic')
+        self.assertEqual(w.X.tostring(root),w.X.tostring(changed))
+        for name in before.keys()-{part,'ppt/presentation.xml'}:
+            self.assertEqual(before[name],after[name])
+
+    def test_remap_rejects_stale_uninstalled_and_missing_glyphs(self):
+        w=fonts.w; path=self.make_deck('AB中','missing.pptx'); plan=self.root/'plan.json'
+        mapping={'from':'SlideFit Synthetic','to':'SlideFit Synthetic Regular','font_file':str(self.file)}
+        w.write_json(plan,{'source_sha256':'old','mappings':[mapping]})
+        with self.assertRaisesRegex(ValueError,'Stale'): fonts.remap(path,plan,self.root/'bad.pptx')
+        w.write_json(plan,{'source_sha256':w.sha(path),'mappings':[mapping]})
+        with patch.object(fonts,'installed_paths',return_value=[]),self.assertRaisesRegex(ValueError,'installed'):
+            fonts.remap(path,plan,self.root/'bad.pptx')
+        with patch.object(fonts,'installed_paths',return_value=[self.file]),self.assertRaisesRegex(ValueError,'lacks characters: B'):
+            fonts.remap(path,plan,self.root/'bad.pptx')
+        self.assertFalse((self.root/'bad.pptx').exists())
+
+    def test_remap_removes_target_subset_and_checks_chart_strings(self):
+        w=fonts.w; path=self.make_deck('A中','target-subset.pptx'); self.embed_font(path)
+        package=w.entries(path); root=w.xml(package['ppt/presentation.xml'])
+        entry=root.find(f'{{{w.P}}}embeddedFontLst/{{{w.P}}}embeddedFont')
+        entry.find(f'{{{w.P}}}font').set('typeface','SlideFit Synthetic Regular')
+        package['ppt/presentation.xml']=w.dump_xml(root); w.save_package(path,package)
+        plan=self.root/'plan.json'; mapping={'from':'SlideFit Synthetic','to':'SlideFit Synthetic Regular','font_file':str(self.file)}
+        w.write_json(plan,{'source_sha256':w.sha(path),'mappings':[mapping]})
+        with patch.object(fonts,'installed_paths',return_value=[self.file]):
+            result=fonts.remap(path,plan,self.root/'out.pptx')
+        self.assertEqual(result['removed_embedded_font_entries'],['SlideFit Synthetic Regular'])
+        package['ppt/charts/chart1.xml']=b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:strCache><c:pt idx="0"><c:v>B</c:v></c:pt></c:strCache></c:chartSpace>'
+        w.save_package(path,package)
+        w.write_json(plan,{'source_sha256':w.sha(path),'mappings':[mapping]})
+        with patch.object(fonts,'installed_paths',return_value=[self.file]),self.assertRaisesRegex(ValueError,'lacks characters: B'):
+            fonts.remap(path,plan,self.root/'chart-bad.pptx')
+
+    def test_remap_checks_existing_target_face_before_removing_its_embedding(self):
+        w=fonts.w; path=self.make_deck('A中','target-existing.pptx')
+        package=w.entries(path); part=w.refs(path)[0].part_name
+        root=w.xml(package[part]); paragraph=root.xpath('//a:p',namespaces=w.NS)[0]
+        run=w.X.SubElement(paragraph,f'{{{w.A}}}r'); rp=w.X.SubElement(run,f'{{{w.A}}}rPr')
+        w.X.SubElement(rp,f'{{{w.A}}}latin',typeface='SlideFit Synthetic Regular')
+        w.X.SubElement(run,f'{{{w.A}}}t').text='B'
+        package[part]=w.dump_xml(root); w.save_package(path,package)
+        plan=self.root/'plan.json'
+        w.write_json(plan,{'source_sha256':w.sha(path),'mappings':[{'from':'SlideFit Synthetic','to':'SlideFit Synthetic Regular','font_file':str(self.file)}]})
+        with patch.object(fonts,'installed_paths',return_value=[self.file]),self.assertRaisesRegex(ValueError,'lacks characters: B'):
+            fonts.remap(path,plan,self.root/'bad.pptx')
 
     def installer_mocks(self, load=1, set_error=False, delete_error=False, flush_error=False):
         values = {}; key = Mock(); key.__enter__ = Mock(return_value=key); key.__exit__ = Mock(return_value=False)
