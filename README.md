@@ -13,6 +13,7 @@
 - 避免新文字机械继承旧片段造成字体混杂，按原稿有意强调进行映射
 - 检查字体家族和新字符覆盖，支持用户指定字体资源库的按需补装流程
 - 显式修正字体、对齐与局部文本框，记录审计结果
+- 通过已审核区域/槽位绑定修复错栏和堆叠，支持嵌套组坐标反算；核对实际文字边界，不自动缩字或改框大小
 - 按需参考样图制作首页艺术字，组合字形、排布和材质；透明 PNG 等比回填标题区域，保护原页其余对象
 - 使用 PowerPoint 和可选 WPS 导出静态预览，支持逐页视觉检查
 - 可选 pptx-automizer 后端用于受支持对象的跨模板借用
@@ -63,6 +64,7 @@ python scripts/render_wps.py exports/filled.pptx -o validation/wps
 python tests/test_typography.py
 python tests/test_fonts.py
 python tests/test_cover_art.py
+python tests/test_layout.py
 python tests/test_components.py --output .work/component-test
 python tests/test_registry.py --output .work/registry-test
 python tests/test_workbench.py --output .work/core-test
@@ -75,6 +77,8 @@ python tests/test_fusion.py --output .work/fusion-test
 同稿组件升级另用实际 17 页模板建立对象清单，并对跨页组合稿执行 PowerPoint/WPS 静态检查。字体注册安装有合成字体和 mock 回归；实际模板的缺字体会单独报告，不能把此回归测试当成所有字体都已补齐。
 
 同稿组件流程见 [组件目录与组合](references/components.md)，科研任务见 [科研模板模式](references/scientific-template.md)。每份交付仍需核对材料并逐页验收，不能用结构通过代替视觉检查。
+
+定位与排版使用 [区域绑定与受控修复](references/layout.md) 的 `layout.py analyze/plan/apply/check`。区域语义仍由模型或人工看原图确认，脚本不自动理解任意页面。无标注保持旧流程；旋转、自动适应、复杂依赖及缺失边界明确限制，最多两轮自动修复后报告余项。普通对齐修复不再要求指定 font。
 
 可重复使用的模板库和严格组件参数填充见 [注册表使用说明](references/registry.md)。可选依赖安装：`python -m pip install -r scripts/requirements-registry.txt`。默认缓存仅保存在用户本地数据目录，完整模板按 SHA256 去重；原文件移动后仍可从缓存执行。
 

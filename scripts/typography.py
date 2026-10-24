@@ -17,9 +17,8 @@ def child(parent, tag, first=False):
 
 
 def format_properties(node, rule):
-    # Replace each script channel, including theme references and font metadata.
-    # Old subset fonts or missing East Asian declarations must not survive.
-    for tag in ('latin', 'ea', 'cs'):
+    # Only explicit font changes replace script channels; alignment-only keeps them.
+    for tag in ('latin', 'ea', 'cs') if 'font' in rule else ():
         for old in node.findall(f'{{{w.A}}}{tag}'):
             node.remove(old)
         font = w.X.Element(f'{{{w.A}}}{tag}', typeface=rule['font'])
@@ -125,7 +124,7 @@ def apply(source, plan_path, output):
             raise ValueError('Slide out of range')
         if (index, ident) in rules:
             raise ValueError('Duplicate shape rule')
-        if not rule.get('font') or rule.get('align', 'l') not in ('l', 'ctr', 'r', 'just') or rule.get('valign', 't') not in ('t', 'ctr', 'b'):
+        if ('font' in rule and not rule['font']) or rule.get('align', 'l') not in ('l', 'ctr', 'r', 'just') or rule.get('valign', 't') not in ('t', 'ctr', 'b'):
             raise ValueError('Invalid font or alignment')
         if 'size' in rule and not 1 <= rule['size'] <= 400:
             raise ValueError('Invalid point size')

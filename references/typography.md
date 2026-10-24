@@ -14,6 +14,8 @@
 
 apply 的原样式保留审计仍保留；修正另存一个阶段，审计明确记录有意改变的字体、段落和局部框。不要在原保真审计里假称字体未改。只列出需要修复的对象。`typography.py` 的一条 shape 规则会将该框内所有文字的 latin/ea/cs 通道统一成所选字体，因此仅适用于本来就应该统一的框；原稿存在有意字体组合的框应定点修改对应 run，保留其他 run 的强调格式，不能直接对整个框调用统一规则。
 
+上述字体统一只在显式提供 `font` 时发生。只修居中、换行或位置时可省略 `font`，保持现有各 run 的字体通道。多栏归属和组坐标修复优先使用 [区域绑定布局流程](layout.md)，不要为了调用修正接口而重新指定一套字体。
+
 ```json
 {
   "source_sha256": "填充稿的实际sha256",
@@ -26,7 +28,7 @@ apply 的原样式保留审计仍保留；修正另存一个阶段，审计明�
 }
 ```
 
-`slide` 为输出稿中的 1-based 顺序，`size` 为 pt，`line_spacing` 为百分数。字体同时显式写入 latin/ea/cs 和段落默认/结尾格式。未声明的粗体、斜体、上下标和字距应保留；只有确认整句需要重置时显式设置 `bold/italic/baseline/spacing`。科研公式、单位上下标不要被普通正文重置覆盖。`remove_bullets`、`remove_empty_paragraphs` 可清理已无语义的旧占位；不得删去字段或有用空白。可选 `margins` 使用 EMU 的 lIns/rIns/tIns/bIns；`box` 使用当前父组的局部整数 x/y/cx/cy，仅用于已确认的排版修正。
+`slide` 为输出稿中的 1-based 顺序，`size` 为 pt，`line_spacing` 为百分数。显式指定 font 时同时写入 latin/ea/cs 和段落默认/结尾格式。未声明的粗体、斜体、上下标和字距应保留；只有确认整句需要重置时显式设置 `bold/italic/baseline/spacing`。科研公式、单位上下标不要被普通正文重置覆盖。`remove_bullets`、`remove_empty_paragraphs` 可清理已无语义的旧占位；不得删去字段或有用空白。可选 `margins` 使用 EMU 的 lIns/rIns/tIns/bIns；`box` 使用当前父组的局部整数 x/y/cx/cy，仅用于已确认的排版修正。
 
 ```text
 python scripts/typography.py exports/filled.pptx analysis/typography-plan.json -o exports/typography-fixed.pptx
