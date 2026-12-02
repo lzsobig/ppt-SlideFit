@@ -206,6 +206,7 @@ def remap(source, plan_path, output):
                                         namespaces=dict(w.NS, c='http://schemas.openxmlformats.org/drawingml/2006/chart')):
                 run = text_node.getparent()
                 rp = run.find(f'{{{w.A}}}rPr') if run.tag in (f'{{{w.A}}}r', f'{{{w.A}}}fld') else None
+                symbol = rp.find(f'{{{w.A}}}sym') if rp is not None else None
                 for char in text_node.text or '':
                     if char.isspace():
                         continue
@@ -213,7 +214,7 @@ def remap(source, plan_path, output):
                     channel = 'cs' if complex_char else ('ea' if ord(char) >= 0x2e80 else 'latin')
                     node = rp.find(f'{{{w.A}}}{channel}') if rp is not None else None
                     face = node.get('typeface') if node is not None else None
-                    if not face or face.startswith('+') or face in {old, new}:
+                    if not face or face.startswith('+') or face in {old, new} or (symbol is not None and symbol.get('typeface') in {old, new}):
                         chars.add(char)
         font = TTFont(path, fontNumber=index, lazy=True)
         try:
@@ -244,11 +245,11 @@ def remap(source, plan_path, output):
             package[name] = w.dump_xml(root)
             changes.append({'part': name, 'font_reference_changes': count})
     # Orphan font data/relationships stay byte-identical; no licensing or binary editing.
-    w.save_package(output, package)
+    w.publish_package(output, package)
     report = {'source_sha256': hashlib.sha256(snapshot).hexdigest(), 'output_sha256': w.sha(output),
               'mappings': validated, 'changed_parts': changes, 'removed_embedded_font_entries': removed,
               'visual_review': 'pending', 'scope': 'Font family references only; geometry, text and run styles retained'}
-    w.write_json(audit_path, report)
+    w.write_new_json(audit_path, report)
     return report
 
 

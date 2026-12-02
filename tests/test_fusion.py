@@ -99,15 +99,47 @@ def run(folder):
     assert matched['matches'][1]['primary_candidates'][0]['source_slide'] == 2, 'Chart content should shortlist actual chart page'
     assert matched['matches'][2]['library_candidates'], 'No primary fit should expose library alternatives'
     assert all(not m['automatic_selection'] for m in matched['matches'])
+    profiled_brief = copy.deepcopy(brief)
+    profiled_brief['profile'] = 'research'
+    profiled_brief['messages'][0].update({
+        'role': 'cover', 'so_what': 'Open with the project scope', 'layout_family': 'hero',
+        'layout_variant': 'hero-v1', 'expected_objects': ['title'],
+        'design_commitments': [{'id': 'hero-title', 'statement': 'The title stays dominant', 'object_ids': ['title'], 'acceptance_check': 'Title is the first visual anchor.'}],
+    })
+    profiled_brief['messages'][1].update({
+        'role': 'result', 'so_what': 'The experiment changed the measured outcome', 'evidence_ids': ['fig1'],
+        'layout_family': 'result', 'layout_variant': 'result-chart-v1', 'expected_objects': ['title', 'chart'],
+        'design_commitments': [{'id': 'result-chart', 'statement': 'The chart remains native', 'object_ids': ['chart'], 'acceptance_check': 'Chart data remains editable.'}],
+    })
+    profiled_brief['messages'][2].update({
+        'role': 'method', 'so_what': 'The six steps define the intervention', 'layout_family': 'process',
+        'layout_variant': 'process-six-v1', 'expected_objects': ['title', 'steps'],
+        'design_commitments': [{'id': 'process-order', 'statement': 'The six steps keep their order', 'object_ids': ['steps'], 'acceptance_check': 'Reading order matches the method.'}],
+    })
+    write_json(folder / 'profiled-content-brief.json', profiled_brief)
+    profiled = recommend(folder / 'library.json', folder / 'profiled-content-brief.json', folder / 'template-index.json')
+    assert profiled['profile'] == 'research'
+    assert profiled['matches'][1]['role'] == 'result'
+    assert profiled['matches'][1]['so_what'] == 'The experiment changed the measured outcome'
+    assert profiled['matches'][1]['evidence_ids'] == ['fig1']
+    assert profiled['matches'][1]['layout_family'] == 'result'
+    assert profiled['matches'][1]['layout_variant'] == 'result-chart-v1'
+    assert profiled['matches'][1]['expected_objects'] == ['title', 'chart']
     write_json(folder / 'layout-shortlist.json', matched)
     bad_brief = copy.deepcopy(brief); bad_brief['messages'][0].pop('source'); write_json(folder / 'bad-brief.json', bad_brief)
     try: recommend(folder / 'library.json', folder / 'bad-brief.json')
     except ValueError: negative.append('missing_material_provenance')
     else: raise AssertionError('Missing fact provenance accepted')
+    bad_profile = copy.deepcopy(brief); bad_profile['profile'] = []; write_json(folder / 'bad-profile.json', bad_profile)
+    try: recommend(folder / 'library.json', folder / 'bad-profile.json')
+    except ValueError: negative.append('invalid_profile_type')
+    else: raise AssertionError('Non-string profile accepted')
     summary = {'passed': True, 'backend': report['backend'], 'negative_cases': negative, 'output': str(output),
                'checks': ['cross-template label retains source color', 'editable group rich text', 'group image byte identity',
                           'all unrelated target parts byte-identical', 'original input hashes unchanged',
-                          'animated donor refusal', 'theme incompatibility refusal', 'primary-first content layout shortlist']}
+                          'animated donor refusal', 'theme incompatibility refusal', 'primary-first content layout shortlist',
+                          'profile and evidence metadata pass through the shortlist',
+                          'malformed profile types fail deterministically']}
     write_json(folder / 'test-results.json', summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 

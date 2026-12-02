@@ -34,8 +34,7 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
-def library_root(path=None):
-    return Path(path).expanduser().resolve() if path else (Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local/share')) / 'ppt-SlideFit/library').resolve()
+library_root = w.component_library_root
 
 
 def template_dir(library, template_id):
@@ -148,7 +147,8 @@ def load(library, template_id, revision=None):
             raise ValueError('Registration file is missing or corrupt: ' + name)
     receipt = w.read_json(root / 'previews/render-report.json') if 'previews/render-report.json' in files else None
     expected_revision = digest({'source_sha256': template_id, 'annotations': w.read_json(root / 'annotations.json'),
-                                'images': receipt.get('slide_images') if receipt else None, 'registry_schema': REGISTRY_SCHEMA})
+                                'images': receipt.get('slide_images') if receipt else None, 'registry_schema': REGISTRY_SCHEMA,
+                                **({'page_labels': w.read_json(root / 'page-labels.json')} if 'page-labels.json' in files else {})})
     if expected_revision != revision:
         raise ValueError('Registration revision no longer matches its inputs')
     registry = w.read_json(root / 'registry.json')
@@ -213,6 +213,7 @@ def compile_registry(catalog):
         registered.append({'component_id': item['component_id'], 'source_slide': item['source_slide'], 'shape_id': item['shape_id'],
                            'name': semantic.get('name', item['source_name']), 'description': semantic.get('description', semantic.get('name', 'Unreviewed native object')),
                            'content_shapes': semantic.get('content_shapes', []), 'item_count': semantic.get('item_count'), 'tags': tags,
+                           **{k: semantic[k] for k in ('use_when', 'avoid_when') if k in semantic},
                            'reviewed': item['semantic_review'] == 'model_or_human_annotated',
                            'usable': item['borrow_candidate'] and not blocked, 'limits': item['limits'] + blocked,
                            'box_emu': item['box_emu'], 'preview': item['preview'], 'slots': slots,
@@ -241,14 +242,14 @@ def compile_registry(catalog):
             'policy': 'Original page first; same-template native components only; labels are reviewed, not inferred automatically.'}
 
 
-def ingest(source, library=None, annotations=None, previews=None, catalog_path=None):
+def ingest(source, library=None, annotations=None, previews=None, catalog_path=None, page_labels=None):
     if annotations and catalog_path:
         raise ValueError('Use annotations or legacy catalog, not both')
     payload = Path(source).resolve().read_bytes(); template_id = hashlib.sha256(payload).hexdigest()
     entry = template_dir(library, template_id)
     with cache_lock(entry):
         existing = load(library, template_id) if (entry / 'active.json').exists() else None
-        if existing and not any([annotations, previews, catalog_path]):
+        if existing and not any([annotations, previews, catalog_path, page_labels]):
             return public_ingest(existing, True)
         source_path = entry / 'source.pptx'
         if source_path.exists():
@@ -280,9 +281,17 @@ def ingest(source, library=None, annotations=None, previews=None, catalog_path=N
         if annotation_data.get('components') and preview_dir is None:
             raise ValueError('Reviewed registration requires hash-bound rendered page previews')
         receipt = w.read_json(preview_dir / 'render-report.json') if preview_dir else None
+        labels_path = page_labels or (existing['root'] / 'page-labels.json'
+                                      if existing and 'page-labels.json' in existing['manifest']['files'] else None)
+        labels = w.read_json(labels_path) if labels_path else None
+        if labels is not None and receipt is None:
+            raise ValueError('Reviewed page labels require the corresponding PowerPoint previews')
+        if labels is not None and labels.get('render_report_sha256') != w.sha(preview_dir / 'render-report.json'):
+            raise ValueError('Page labels were not reviewed against this exact render report')
         # build() validates the complete receipt and each image before publication.
         revision = digest({'source_sha256': template_id, 'annotations': annotation_data,
-                           'images': receipt.get('slide_images') if receipt else None, 'registry_schema': REGISTRY_SCHEMA})
+                           'images': receipt.get('slide_images') if receipt else None, 'registry_schema': REGISTRY_SCHEMA,
+                           **({'page_labels': labels} if labels is not None else {})})
         destination = entry / 'revisions' / revision
         if destination.exists():
             cached = load(library, template_id, revision)
@@ -296,7 +305,7 @@ def ingest(source, library=None, annotations=None, previews=None, catalog_path=N
                 cached_previews = stage / 'previews'; cached_previews.mkdir()
                 for index in range(1, len(w.refs(source_path)) + 1):
                     name = f'slide-{index:03d}.png'; shutil.copy2(preview_dir / name, cached_previews / name)
-                w.write_json(cached_previews / 'render-report.json', receipt)
+                shutil.copy2(preview_dir / 'render-report.json', cached_previews / 'render-report.json')
             else:
                 cached_previews = None
             catalog = atlas.build(source_path, stage / 'catalog.json', cached_previews, stage / 'annotations.json')
@@ -305,6 +314,18 @@ def ingest(source, library=None, annotations=None, previews=None, catalog_path=N
             registry = compile_registry(catalog)
             w.write_json(stage / 'registry.json', registry)
             analysis = w.read_json(existing['root'] / 'analysis.json') if existing else w.analyze(source_path)
+            if labels is not None:
+                import page_design
+                w.write_json(stage / 'page-labels.json', labels)
+                # The staging directory and the final revision have different depths.
+                analysis['source_pptx'] = str(source_path)
+                w.write_json(stage / 'analysis.json', analysis)
+                page_catalog = page_design.catalog(stage / 'analysis.json', cached_previews, stage / 'page-labels.json',
+                                                   stage / 'page-catalog.json')
+                page_catalog.update(source_pptx='../../source.pptx', previews='previews')
+                for page in page_catalog['pages']:
+                    page['preview'] = f'previews/slide-{page["slide"]:03d}.png'
+                w.write_json(stage / 'page-catalog.json', page_catalog)
             analysis['source_pptx'] = '../../source.pptx'
             w.write_json(stage / 'analysis.json', analysis)
             files = {p.relative_to(stage).as_posix(): w.sha(p) for p in stage.rglob('*') if p.is_file()}
@@ -323,6 +344,8 @@ def ingest(source, library=None, annotations=None, previews=None, catalog_path=N
 def public_ingest(loaded, reused):
     return {'template_id': loaded['registry']['template_id'], 'revision': loaded['revision'],
             'registry_sha256': loaded['registry_sha256'], 'source_pptx': str(loaded['source']),
+            'analysis': str(loaded['root'] / 'analysis.json'),
+            'page_catalog': str(loaded['root'] / 'page-catalog.json') if 'page-catalog.json' in loaded['manifest']['files'] else None,
             'components': len(loaded['registry']['components']),
             'reviewed_usable': sum(c['reviewed'] and c['usable'] for c in loaded['registry']['components']), 'cache_reused': reused}
 
@@ -345,15 +368,22 @@ def resolve_component(loaded, component_id, variant=None):
 
 
 def search(library, template_id, query='', content_shape=None, item_count=None, destination_slide=None):
-    loaded = load(library, template_id); candidates = []
+    loaded = load(library, template_id)
+    return {'template_id': template_id, 'registry_sha256': loaded['registry_sha256'], 'automatic_selection': False,
+            'candidates': search_records(loaded, query, content_shape, item_count, destination_slide)}
+
+
+def search_records(loaded, query, content_shape, item_count, destination_slide, package=None, refs=None):
+    candidates = []
     if content_shape is not None and content_shape not in atlas.CONTENT_SHAPES:
         raise ValueError('Unsupported content shape')
     if item_count is not None and (type(item_count) is not int or item_count < 1):
         raise ValueError('item_count must be positive')
     if destination_slide is not None and (type(destination_slide) is not int or not 1 <= destination_slide <= loaded['registry']['page_count']):
         raise ValueError('destination_slide is outside the template')
-    package = w.entries(loaded['source']) if destination_slide else None
-    refs = w.refs(loaded['source']) if destination_slide else None
+    if destination_slide is not None and package is None:
+        package = w.entries(loaded['source'])
+        refs = w.refs(loaded['source'])
     signature = inheritance_signature(package, refs[destination_slide - 1].part_name) if destination_slide else None
     for record in loaded['registry']['components']:
         if not record['reviewed'] or not record['usable']:
@@ -366,13 +396,101 @@ def search(library, template_id, query='', content_shape=None, item_count=None, 
         if query and not all(term in haystack for term in query.casefold().split()):
             continue
         candidates.append(record)
-    return {'template_id': template_id, 'registry_sha256': loaded['registry_sha256'], 'automatic_selection': False, 'candidates': candidates}
+    return candidates
+
+
+def suggest(library, template_id, request_path):
+    from layout import place_component, placement_region
+
+    request = w.read_json(request_path)
+    if not isinstance(request, dict) or request.get('source_sha256') != template_id:
+        raise ValueError('Component request must bind the target template SHA256')
+    for field in ('purpose', 'material_source'):
+        if not isinstance(request.get(field), str) or not request[field].strip():
+            raise ValueError(f'Component request must state {field}')
+    destination = request.get('destination_slide')
+    content_shape = request.get('content_shape')
+    count = request.get('item_count')
+    if not isinstance(content_shape, str) or content_shape not in atlas.CONTENT_SHAPES or type(count) is not int or count < 1:
+        raise ValueError('Provide a supported content shape and positive item count')
+    roles = request.get('slot_roles', [])
+    protected_ids = request.get('protect_shape_ids', [])
+    for values, label in [(roles, 'slot_roles'), (protected_ids, 'protect_shape_ids')]:
+        if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+            raise ValueError(f'{label} must be a list of nonempty strings')
+    if set(roles) - ROLES:
+        raise ValueError('Invalid slot role')
+    loaded = load(library, template_id)
+    package = w.entries(loaded['source'])
+    refs = w.refs(loaded['source'])
+    if type(destination) is not int or not 1 <= destination <= len(refs):
+        raise ValueError('destination_slide is outside the template')
+    region, protected = placement_region(package, refs[destination - 1], request.get('region_pt'), protected_ids)
+    x, y, _, _ = region
+    records = search_records(loaded, '', content_shape, count, destination, package, refs)
+    candidates, excluded = [], []
+    for record in records:
+        ident = record['component_id']
+        slots = [o for o in record['slots'] if not o['static']]
+        available = [slot['role'] for slot in slots]
+        if any(roles.count(role) > available.count(role) for role in set(roles)):
+            excluded.append({'component_id': ident, 'reason': 'missing_editable_slot_roles'})
+            continue
+        try:
+            place_component(record, region, protected)
+        except ValueError as exc:
+            excluded.append({'component_id': ident, 'reason': str(exc)})
+            continue
+        preview = record['preview'].replace('\\', '/') if record['preview'] else None
+        candidates.append({'component_id': ident, 'name': record['name'], 'description': record['description'],
+                           'source_slide': record['source_slide'],
+                           'preview': str(cache_file(loaded['root'], preview)) if preview in loaded['manifest']['files'] else None,
+                           'editable_slots': [{'id': slot['slot_id'], 'role': slot['role'],
+                                               'source_visual_units': slot.get('source_visual_units')} for slot in slots],
+                           'registry_plan_hint': {'component_id': ident, 'position_emu': {'x': x, 'y': y}},
+                           **{k: record[k] for k in ('use_when', 'avoid_when') if k in record}})
+    return {'template_id': template_id, 'registry_sha256': loaded['registry_sha256'], 'request': request,
+            'candidates': candidates, 'excluded': excluded, 'automatic_selection': False,
+            'next_action': 'inspect_previews_and_fill_selected_component' if candidates else 'select_another_region_or_page'}
 
 
 def parameter_schema(library, template_id, component_id, variant=None):
     loaded = load(library, template_id); record = resolve_component(loaded, component_id, variant)
     return {'template_id': template_id, 'registry_sha256': loaded['registry_sha256'], 'component_id': record['component_id'],
             'slots': record['slots'], 'parameters': record['parameters']}
+
+
+def component_edit(loaded, instance, bind_image, warnings):
+    """Compile a registered component into one native borrow edit."""
+    if not isinstance(instance, dict) or set(instance) - {'component_id', 'variant', 'position_emu', 'props'}:
+        raise ValueError('Unknown component instance field')
+    record = resolve_component(loaded, instance.get('component_id'), instance.get('variant'))
+    props = instance.get('props')
+    errors = sorted(Draft202012Validator(record['parameters']).iter_errors(props), key=lambda e: str(list(e.path)))
+    if errors:
+        raise ValueError('Invalid component parameters: ' + '; '.join(e.message for e in errors))
+    edit = {'source_slide': record['source_slide'], 'shape_id': record['shape_id']}
+    if 'position_emu' in instance:
+        edit['position_emu'] = instance['position_emu']
+    for slot in record['slots']:
+        if slot['static']:
+            continue
+        value = props[slot['slot_id']]
+        if slot['kind'] == 'text':
+            replacement = {'shape_id': slot['shape_id']}
+            replacement.update({'text': value} if slot['accepts_plain_text'] else {'node_texts': value['node_texts']})
+            if slot['shape_id'] == record['shape_id']:
+                edit.update({k: v for k, v in replacement.items() if k != 'shape_id'})
+            else:
+                edit.setdefault('replacements', []).append(replacement)
+            text = value if isinstance(value, str) else ''.join(value['node_texts'])
+            if atlas._visual_width(text) > slot['source_visual_units']:
+                warnings.append({'component_id': record['component_id'], 'slot_id': slot['slot_id'], 'kind': 'higher_text_density_requires_render_review'})
+        else:
+            image = dict(value, shape_id=slot['shape_id'])
+            bind_image(image)
+            edit.setdefault('image_edits', []).append(image)
+    return edit
 
 
 def make_plan(library, template_id, bindings_path, output):
@@ -450,34 +568,7 @@ def make_plan(library, template_id, bindings_path, output):
             w.replace_image(probe, refs[index - 1].part_name, root, dict(image, _source_slide=index), bindings_path.parent)
         borrowed = []
         for instance in page.get('components', []):
-            if not isinstance(instance, dict) or set(instance) - {'component_id', 'variant', 'position_emu', 'props'}:
-                raise ValueError('Unknown component instance field')
-            record = resolve_component(loaded, instance.get('component_id'), instance.get('variant'))
-            props = instance.get('props')
-            errors = sorted(Draft202012Validator(record['parameters']).iter_errors(props), key=lambda e: str(list(e.path)))
-            if errors:
-                raise ValueError('Invalid component parameters: ' + '; '.join(e.message for e in errors))
-            edit = {'source_slide': record['source_slide'], 'shape_id': record['shape_id']}
-            if 'position_emu' in instance:
-                edit['position_emu'] = instance['position_emu']
-            for slot in record['slots']:
-                if slot['static']:
-                    continue
-                value = props[slot['slot_id']]
-                if slot['kind'] == 'text':
-                    replacement = {'shape_id': slot['shape_id']}
-                    replacement.update({'text': value} if slot['accepts_plain_text'] else {'node_texts': value['node_texts']})
-                    if slot['shape_id'] == record['shape_id']:
-                        edit.update({k: v for k, v in replacement.items() if k != 'shape_id'})
-                    else:
-                        edit.setdefault('replacements', []).append(replacement)
-                    text = value if isinstance(value, str) else ''.join(value['node_texts'])
-                    if atlas._visual_width(text) > slot['source_visual_units']:
-                        warnings.append({'component_id': record['component_id'], 'slot_id': slot['slot_id'], 'kind': 'higher_text_density_requires_render_review'})
-                else:
-                    image = dict(value, shape_id=slot['shape_id'])
-                    bind_image(image)
-                    edit.setdefault('image_edits', []).append(image)
+            edit = component_edit(loaded, instance, bind_image, warnings)
             w.borrow_object(probe, package, refs, root, refs[index - 1].part_name, edit, bindings_path.parent)
             borrowed.append(edit)
         if borrowed:
@@ -515,19 +606,25 @@ def verify_plan_binding(plan):
 def main():
     parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('--library')
     sub = parser.add_subparsers(dest='command', required=True)
-    add = sub.add_parser('ingest'); add.add_argument('source'); add.add_argument('--annotations'); add.add_argument('--previews'); add.add_argument('--catalog')
+    add = sub.add_parser('ingest'); add.add_argument('source'); add.add_argument('--annotations'); add.add_argument('--previews'); add.add_argument('--catalog'); add.add_argument('--page-labels')
+    discovery = sub.add_parser('discover'); discovery.add_argument('request')
     listing = sub.add_parser('list'); listing.add_argument('template_id', nargs='?')
-    for name in ['search', 'schema', 'plan']:
+    for name in ['search', 'schema', 'suggest', 'plan']:
         child = sub.add_parser(name); child.add_argument('template_id')
         if name == 'search':
             child.add_argument('--query', default=''); child.add_argument('--content-shape'); child.add_argument('--item-count', type=int); child.add_argument('--destination-slide', type=int)
         elif name == 'schema':
             child.add_argument('component_id'); child.add_argument('--variant')
+        elif name == 'suggest':
+            child.add_argument('request')
         else:
             child.add_argument('bindings'); child.add_argument('-o', '--output', required=True)
     args = parser.parse_args()
     if args.command == 'ingest':
-        result = ingest(args.source, args.library, args.annotations, args.previews, args.catalog)
+        result = ingest(args.source, args.library, args.annotations, args.previews, args.catalog, args.page_labels)
+    elif args.command == 'discover':
+        from library_discovery import discover
+        result = discover(w.read_json(args.request), library=args.library)
     elif args.command == 'list':
         if args.template_id:
             loaded = load(args.library, args.template_id)
@@ -537,6 +634,8 @@ def main():
             result = [public_ingest(load(args.library, p.name), True) for p in sorted(root.iterdir()) if p.is_dir() and HASH.fullmatch(p.name) and (p / 'active.json').exists()] if root.exists() else []
     elif args.command == 'search':
         result = search(args.library, args.template_id, args.query, args.content_shape, args.item_count, args.destination_slide)
+    elif args.command == 'suggest':
+        result = suggest(args.library, args.template_id, args.request)
     elif args.command == 'schema':
         result = parameter_schema(args.library, args.template_id, args.component_id, args.variant)
     else:

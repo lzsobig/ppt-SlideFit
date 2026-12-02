@@ -55,6 +55,9 @@ def build(source, output, previews=None, annotation_path=None):
                 raise ValueError('Annotated item_count must be a positive integer')
             if not isinstance(item.get('name'), str) or not item['name'].strip():
                 raise ValueError('Annotated components need a descriptive name')
+            for key in ('use_when', 'avoid_when'):
+                if key in item and (not isinstance(item[key], str) or not item[key].strip()):
+                    raise ValueError(f'Component {key} must be nonempty text')
             annotations[ident] = item
     report = None
     if previews:
@@ -150,7 +153,7 @@ def build(source, output, previews=None, annotation_path=None):
             # Shape IDs come from input XML, not from trusted filesystem names.
             safe_name = item['component_id'] if re.fullmatch(r's[0-9]+_sh[0-9]+', item['component_id']) else hashlib.sha256(item['component_id'].encode('utf-8')).hexdigest()
             path = asset_dir / f"{safe_name}.png"; crop.save(path)
-            item['preview'] = str(path.relative_to(output.parent))
+            item['preview'] = path.relative_to(output.parent).as_posix()
             item['preview_kind'] = 'context_crop_not_isolated_render'
             crop.thumbnail((300, 170)); thumbnails.append((item['component_id'], crop))
         for batch in range(0, len(thumbnails), 24):

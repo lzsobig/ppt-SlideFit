@@ -80,6 +80,21 @@ def run(folder):
     assert len(list((library / 'templates').glob('*/source.pptx'))) == 1
     search = r.search(library, template_id, 'Result card', 'result', 1, 1)
     assert len(search['candidates']) == 2 and not search['automatic_selection']
+    request = {'source_sha256': template_id, 'destination_slide': 1, 'purpose': 'Explain a finding',
+               'material_source': 'Synthetic fixture', 'content_shape': 'result', 'item_count': 1,
+               'slot_roles': ['image'], 'region_pt': [400, 90, 310, 280], 'protect_shape_ids': ['2', '3']}
+    request_path = folder / 'component-request.json'
+    w.write_json(request_path, request)
+    suggested = r.suggest(library, template_id, request_path)
+    assert [c['component_id'] for c in suggested['candidates']] == [labels[0]['component_id']]
+    assert Path(suggested['candidates'][0]['preview']).is_file()
+    assert suggested['excluded'][0]['reason'] == 'missing_editable_slot_roles'
+    w.write_json(request_path, dict(request, region_pt=[40, 40, 310, 280]))
+    blocked = r.suggest(library, template_id, request_path)
+    assert not blocked['candidates'] and blocked['excluded'][0]['reason'] == 'overlaps_protected_objects'
+    w.write_json(request_path, dict(request, region_pt=[400, 90, 150, 150]))
+    assert r.suggest(library, template_id, request_path)['excluded'][0]['reason'] == 'larger_than_region_at_native_size'
+
     schema = r.parameter_schema(library, template_id, labels[0]['component_id'])
     compact = r.parameter_schema(library, template_id, labels[0]['component_id'], 'compact')
     assert compact['component_id'] == labels[1]['component_id']

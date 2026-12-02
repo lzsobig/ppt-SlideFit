@@ -16,7 +16,7 @@ from pathlib import Path
 from lxml import etree as X
 from workbench import (A, CT, NS, P, R, REL, dump_xml, entries, fingerprint, objects,
                        read_json, refs, rels_name, replace_text, resolve,
-                       save_package, sha, target_object, validate, write_json, xml)
+                       save_package, sha, target_object, translate_object, validate, write_json, xml)
 
 BACKEND = Path(__file__).resolve().parents[1] / 'backends/automizer'
 
@@ -54,6 +54,18 @@ def inheritance_signature(data, part):
             sig(slide.find(f'{{{P}}}clrMapOvr')), sig(xml(data[layout]).find(f'{{{P}}}clrMapOvr')), tuple(sorted(theme_assets)))
 
 
+def check_inheritance(target, target_part, source, source_part):
+    donor = xml(source['ppt/presentation.xml'])
+    destination = xml(target['ppt/presentation.xml'])
+    if donor.find(f'{{{P}}}embeddedFontLst') is not None:
+        raise ValueError('Donor embeds fonts; single-object import cannot preserve presentation font resources')
+    tag = f'{{{P}}}sldSz'
+    if any(donor.find(tag).get(k) != destination.find(tag).get(k) for k in ('cx', 'cy')):
+        raise ValueError('Different template canvas sizes cannot be imported without rescaling')
+    if inheritance_signature(target, target_part) != inheritance_signature(source, source_part):
+        raise ValueError('Source theme/font/color-map inheritance differs; reuse a complete source slide instead')
+
+
 def physical_number(part):
     match = re.fullmatch(r'ppt/slides/slide(\d+)\.xml', part)
     if not match:
@@ -70,6 +82,29 @@ def visual_signature(node):
             if key.startswith(f'{{{R}}}'):
                 n.set(key, 'RELATIONSHIP')
     return fingerprint(node)
+
+
+def registered_text_edit(item, source):
+    from registry import component_edit, load
+
+    binding = item['registered_component']
+    registration = load(binding.get('library'), item['source_sha256'])
+    if (registration['revision'] != binding.get('revision')
+            or registration['registry_sha256'] != binding.get('registry_sha256')
+            or registration['source'] != source):
+        raise ValueError('Cross-template component registration changed; review again')
+    if 'props' not in item or 'text' in item or 'node_texts' in item:
+        raise ValueError('Registered imports require props as their only text input')
+
+    def unexpected_image(_):
+        raise ValueError('Registered cross-template image slots require whole-page reuse')
+
+    native = component_edit(registration, {'component_id': binding['component_id'], 'props': item['props']},
+                            unexpected_image, [])
+    if (str(item['shape_id']) != native['shape_id'] or item['source_slide'] != native['source_slide']
+            or 'replacements' in native):
+        raise ValueError('Registered import must match the original top-level text object')
+    return {k: native[k] for k in ('text', 'node_texts') if k in native}
 
 
 def import_objects(target, plan_path, output):
@@ -97,18 +132,13 @@ def import_objects(target, plan_path, output):
             source = (plan_path.parent / item['from_pptx']).resolve()
             if source == output or item.get('source_sha256') != sha(source):
                 raise ValueError('Missing/stale donor source_sha256 or donor/output conflict')
+            text_edit = registered_text_edit(item, source) if 'registered_component' in item else item
             source_data, source_refs = entries(source), refs(source)
-            if xml(source_data['ppt/presentation.xml']).find(f'{{{P}}}embeddedFontLst') is not None:
-                raise ValueError('Donor embeds fonts; single-object import cannot preserve presentation font resources')
             destination_slide, source_slide = int(item['destination_slide']), int(item['source_slide'])
             if not 1 <= destination_slide <= len(original_refs) or not 1 <= source_slide <= len(source_refs):
                 raise ValueError('Source/destination slide is outside its deck')
             destpart, srcpart = original_refs[destination_slide - 1].part_name, source_refs[source_slide - 1].part_name
-            for attr in ['cx', 'cy']:
-                if xml(data['ppt/presentation.xml']).find(f'{{{P}}}sldSz').get(attr) != xml(source_data['ppt/presentation.xml']).find(f'{{{P}}}sldSz').get(attr):
-                    raise ValueError('Different template canvas sizes cannot be imported without rescaling')
-            if inheritance_signature(data, destpart) != inheritance_signature(source_data, srcpart):
-                raise ValueError('Source theme/font/color-map inheritance differs; reuse a complete source slide instead')
+            check_inheritance(data, destpart, source_data, srcpart)
             source_root = xml(source_data[srcpart])
             donor = target_object(source_root, item, source_slide)
             if X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} or donor.getparent().tag != f'{{{P}}}spTree':
@@ -147,6 +177,20 @@ def import_objects(target, plan_path, output):
                 raise ValueError('Importer changed object styles/geometry; refuse to publish')
             if donor.xpath('.//a:t/text()', namespaces=NS) != new.xpath('.//a:t/text()', namespaces=NS):
                 raise ValueError('Importer changed donor text unexpectedly')
+            if 'position_emu' in item:
+                from layout import overlap, protected_boxes
+
+                placement = translate_object(new, data, item['position_emu'])
+                protected = protected_boxes(data, original_refs[destination_slide - 1], item.get('protect_shape_ids', []))
+                for earlier in audit:
+                    if earlier['destination_slide'] == destination_slide and earlier.get('placed_box'):
+                        protected.append(earlier['placed_box'])
+                if any(overlap(placement, box) for box in protected):
+                    raise ValueError('Imported component would overlap a protected object')
+            else:
+                if 'protect_shape_ids' in item:
+                    raise ValueError('Position is required when protecting target objects')
+                placement = None
             destroot = xml(data[destpart]); destrels = xml(data[rels_name(destpart)])
             stagerels = xml(stage_data[rels_name(stagepart)])
             stagetypes = xml(stage_data['[Content_Types].xml'])
@@ -164,6 +208,10 @@ def import_objects(target, plan_path, output):
                     part = resolve(stagepart, rel.get('Target')); payload = stage_data[part]
                     extension = posixpath.splitext(part)[1]
                     imported_part = f'ppt/media/object_{hashlib.sha256(payload).hexdigest()}{extension}'
+                    stem, counter = imported_part[:-len(extension)], 1
+                    while imported_part in data and data[imported_part] != payload:
+                        imported_part = f'{stem}_{counter}{extension}'
+                        counter += 1
                     data[imported_part] = payload
                     ctype = override.get(part) or default.get(extension.lstrip('.'))
                     if not ctype:
@@ -182,14 +230,15 @@ def import_objects(target, plan_path, output):
                 id_map[props.get('id')] = str(next_id); props.set('id', str(next_id)); next_id += 1
             for connection in new.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
                 connection.set('id', id_map[connection.get('id')])
-            if 'text' in item or 'node_texts' in item:
-                replace_text(new, item)
+            if 'text' in text_edit or 'node_texts' in text_edit:
+                replace_text(new, text_edit)
             tree = destroot.find(f'{{{P}}}cSld/{{{P}}}spTree'); ext = tree.find(f'{{{P}}}extLst')
             tree.insert(list(tree).index(ext) if ext is not None else len(tree), new)
             data[destpart], data[rels_name(destpart)] = dump_xml(destroot), dump_xml(destrels)
             audit.append({'from_pptx': str(source), 'source_sha256': sha(source), 'source_slide': source_slide,
                           'source_shape_id': str(item['shape_id']), 'destination_slide': destination_slide,
-                          'imported_name': marker, 'purpose': item.get('purpose'), 'geometry': 'original coordinates retained'})
+                          'imported_name': marker, 'purpose': item.get('purpose'), 'geometry': 'translated at native size' if placement else 'original coordinates retained',
+                          **({'placed_box': placement} if placement else {})})
         data['[Content_Types].xml'] = dump_xml(types)
         # Existing object trees must be exactly unchanged, including text and IDs.
         for ref in original_refs:
@@ -206,11 +255,15 @@ def import_objects(target, plan_path, output):
         check = validate(candidate)
         if not check['passed']:
             raise ValueError(str(check['errors']))
-        save_package(output, data)
+        if output.with_suffix('.imports.json').exists():
+            raise ValueError('Import audit output already exists')
+        from workbench import publish_package
+        publish_package(output, data)
     report = {'output': str(output), 'source_sha256': sha(target), 'output_sha256': sha(output),
               'backend': 'pptx-automizer@0.9.4 staging + native preservation adapter', 'imports': audit,
               'validation': validate(output), 'visual_review': 'required; no imported-object animation support'}
-    write_json(output.with_suffix('.imports.json'), report)
+    from workbench import write_new_json
+    write_new_json(output.with_suffix('.imports.json'), report)
     return report
 
 

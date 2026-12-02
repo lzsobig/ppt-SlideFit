@@ -8,6 +8,26 @@ from workbench import read_json, sha, write_json
 from template_fill_pptx.checker import _geometry_capacity_width, _visual_width
 
 KINDS = {'cover', 'section', 'points', 'comparison', 'steps', 'image-text', 'table', 'chart'}
+PROFILES = {'general', 'research', 'roadshow'}
+DEFAULT_COMPOSITIONS = {
+    'cover': 'title-led', 'section': 'title-led', 'comparison': 'equal-comparison',
+    'image-text': 'hero-explanation', 'table': 'native-data', 'chart': 'native-data',
+}
+
+
+def composition_pattern(message):
+    if 'composition_pattern' in message:
+        from page_design import PATTERNS
+        pattern = message['composition_pattern']
+        if not isinstance(pattern, str) or pattern not in PATTERNS:
+            raise ValueError('Unknown composition_pattern in content brief')
+        return pattern
+    if message['kind'] == 'steps':
+        return 'image-sequence' if message.get('images') else 'native-process'
+    if (message['kind'] == 'image-text' and message.get('evidence_ids')
+            and message.get('role') in ('result', 'evidence', 'traction')):
+        return 'evidence-takeaway'
+    return DEFAULT_COMPOSITIONS.get(message['kind'])
 
 
 def capacity(slot):
@@ -80,8 +100,11 @@ def load_primary(path):
     return {'path': str(source), 'sha256': result['source_sha256'], 'slides': result['slides']}
 
 
-def recommend(primary_path, brief_path, library_index=None):
+def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None, reviewed_only=False):
     primary = load_primary(primary_path); brief = read_json(brief_path)
+    profile = brief.get('profile', 'general')
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise ValueError('Content brief profile must be general, research or roadshow')
     messages = brief.get('messages')
     if not isinstance(messages, list) or not messages:
         raise ValueError('Content brief needs a nonempty messages list')
@@ -98,6 +121,15 @@ def recommend(primary_path, brief_path, library_index=None):
             raise ValueError('images must be a nonnegative integer')
         if not isinstance(message.get('source'), str) or not message['source'].strip():
             raise ValueError('Every message must record its material source; do not infer facts from template text')
+        if 'page_use' in message and (not isinstance(message['page_use'], str) or not message['page_use'].strip()):
+            raise ValueError('page_use must name a nonempty reviewed template purpose')
+    semantics = {}
+    if page_catalog is not None:
+        from page_design import verify_catalog
+        catalog = verify_catalog(page_catalog)
+        if catalog['source_sha256'] != primary['sha256']:
+            raise ValueError('Page catalog belongs to a different template')
+        semantics = {entry['slide']: entry['semantics'] for entry in catalog['pages'] if entry['reviewed'] is True}
     fallback = []; warnings = []
     if library_index:
         index = read_json(library_index)
@@ -109,35 +141,60 @@ def recommend(primary_path, brief_path, library_index=None):
             fallback.append(dict(template, path=str(path)))
         warnings.extend(index.get('errors', []))
 
-    def candidates_for(message, templates):
+    def candidates_for(message, templates, target_pattern=None, add_semantics=False):
         result = []
         for template in templates:
             for slide in template['slides']:
+                if reviewed_only and add_semantics and slide['slide_index'] not in semantics:
+                    continue
                 candidate = score_slide(message, slide)
                 candidate.update(source_pptx=template['path'], source_sha256=template['sha256'])
+                if add_semantics:
+                    reviewed = semantics.get(candidate['source_slide'])
+                    candidate['template_semantics'] = reviewed
+                    candidate['composition_match'] = (reviewed['pattern'] == target_pattern
+                                                      if reviewed and target_pattern else None)
+                    page_use = message.get('page_use')
+                    candidate['page_use_match'] = (page_use in reviewed.get('uses', [])
+                                                   if reviewed and page_use else None)
                 result.append(candidate)
-        return sorted(result, key=lambda c: (-c['score'], c['source_pptx'], c['source_slide']))
+        return sorted(result, key=lambda c: (
+            not (c['estimated_fit'] and c.get('page_use_match') is True),
+            not (c['estimated_fit'] and c.get('composition_match') is True),
+            -c['score'], c['source_pptx'], c['source_slide'],
+        ))
 
     results = []
     for message in messages:
-        current = candidates_for(message, [primary])
+        pattern = composition_pattern(message)
+        current = candidates_for(message, [primary], pattern, add_semantics=page_catalog is not None)
         fitting = [c for c in current if c['estimated_fit']]
         # A geometrically plausible primary is always preferred. The agent must
         # inspect previews before deciding its semantics require a library page.
         library_candidates = candidates_for(message, fallback) if not fitting else []
         results.append({'message_id': message['id'], 'material_source': message['source'],
+            'role': message.get('role'), 'so_what': message.get('so_what'),
+            'evidence_ids': list(message.get('evidence_ids', [])),
+            'layout_family': message.get('layout_family'),
+            'layout_variant': message.get('layout_variant'),
+            'narrative_job': message.get('narrative_job'),
+            'expected_objects': list(message.get('expected_objects', [])),
+            'design_commitments': list(message.get('design_commitments', [])),
             'primary_candidates': current[:3], 'library_candidates': library_candidates[:3],
             'next_action': 'inspect_primary_previews' if fitting else 'inspect_primary_then_library_or_split',
             'automatic_selection': False})
-    return {'schema': 'ppt-workbench-layout-shortlist.v1', 'matches': results, 'warnings': warnings,
+        if page_catalog is not None:
+            results[-1]['composition_pattern'] = pattern
+    return {'schema': 'ppt-workbench-layout-shortlist.v1', 'profile': profile, 'matches': results, 'warnings': warnings,
             'policy': 'current template first; heuristic shortlist only; preserve facts and styles; no automatic network or model API calls'}
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('primary_library'); p.add_argument('content_brief'); p.add_argument('--library-index')
+    p.add_argument('--page-catalog')
     p.add_argument('-o', '--output', required=True)
     args = p.parse_args()
-    result = recommend(args.primary_library, args.content_brief, args.library_index)
+    result = recommend(args.primary_library, args.content_brief, args.library_index, page_catalog=args.page_catalog)
     write_json(args.output, result)
     print(f"Shortlisted {len(result['matches'])} content units; {len(result['warnings'])} inventory warnings; visual review required")

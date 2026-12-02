@@ -4,14 +4,14 @@
 
 ## 页面坐标与归属
 
-`layout.py analyze` 输出每个对象的 ID、父子路径、层级、局部框、页面框及限制。组的子坐标由 `chOff/chExt` 定义，不能把组内 `off` 直接当页面坐标；脚本使用有理数组合平移与缩放，再反算局部位置。无效、缺失、旋转、翻转或继承几何只标限制，不自动修复。图表/表格框可作为保护对象，首版不重排其内部内容。
+`layout.py analyze` 输出每个对象的 ID、父子路径、层级、局部框、页面框及限制。组的子坐标由 `chOff/chExt` 定义，不能把组内 `off` 直接当页面坐标；脚本使用有理数组合平移与缩放，再反算局部位置。普通占位符若本地没有 `xfrm`，会按 `idx/type` 从版式再向母版解析继承坐标，并在实际平移时写入同尺寸的本地 `xfrm`，不改字体、字号、文字或外框尺寸。无法唯一匹配、旋转、翻转或无效几何只标限制，不自动修复。图表/表格框可作为保护对象，首版不重排其内部内容。
 
 ```text
 python scripts/render_powerpoint.py sources/template.pptx -o validation/template
-python scripts/layout.py analyze sources/template.pptx --previews validation/template -o analysis/layout-baseline.json
+python scripts/layout.py analyze sources/template.pptx --previews validation/template --focus top -o analysis/layout-baseline.json
 ```
 
-`--previews` 必须是该完整文件哈希与画幅对应的实际渲染目录。命令生成带对象 ID 的诊断图，位置有效且无变换限制的对象才标注。看图后标注“区域—槽位—内容”，例如四栏分别有图片区、标题胶囊和正文，不按对象遍历顺序推断对应关系。
+`--previews` 必须是该完整文件哈希与画幅对应的实际渲染目录。`--focus top` 只标注顶层对象，适合先找区域和容器；需要看组内文字/图片时改用 `--focus all`，或用 `--ids 20,21,22` 只标注已筛选的 ID。命令同时输出 `review_candidates` 清单，位置有效且无变换限制的对象才进入候选。看图后标注“区域—槽位—内容”，例如四栏分别有图片区、标题胶囊和正文，不按对象遍历顺序推断对应关系。
 
 ## 标注与绑定
 
@@ -76,14 +76,16 @@ python scripts/layout.py check exports/layout-fixed-v1.pptx analysis/layout-plan
 
 修改范围仅为对象平移、段落对齐及居中缩进、文本框水平/垂直锚定与自然换行；不改宽高、字号、字体、文字、富文本 runs、段落数量、图片、颜色、主题及层级。组内移动由页面目标反算局部坐标；组合优先整体平移。原生填充器及旧计划仍保持兼容，没有新标注就不启用自动定位。
 
-自动缩放字体/自动扩大框的对象、动画目标或其祖先/后代、连接线引用、字段、占位符、超链接及复杂依赖会明确拒绝。不要删除这些依赖或清空字体来绕过拒绝。继承几何或原框不足时回到原生编辑流程、精简内容、换合适原页或拆页，不能擅自缩字或扩大框。
+`spAutoFit` 和 `normAutofit` 不会被删除或改写；它们允许平移/对齐，但计划会写入 `spAutoFit_preserved_review_text_bounds` 或 `normAutofit_preserved_review_renderer_font_scale` 警告，最终必须用实际渲染核对文字边界和字体缩放。普通入场、强调或退出动画允许保留，计划记录 `object_animation_preserved`；运动路径（`animMotion`）目标、其祖先/后代、连接线引用和 `mc:AlternateContent` 仍会明确拒绝。字段和超链接可以随文本框平移，但会留下警告，不能声称内容已重新校对。不要删除这些依赖或清空字体来绕过拒绝。继承几何或原框不足时回到原生编辑流程、精简内容、换合适原页或拆页，不能擅自缩字或扩大框。
 
 单独使用 `typography.py` 修对齐时已不强制填写 font；本阶段优先用 layout 入口，避免对整框重新指定字体。
+
+用户已允许适度调整大小时，不再把“不缩字”当作全流程禁令：layout 本身仍保持宽高和字号，尺寸/字号适配另用 [typography](typography.md) 和 [构图与视觉验收](composition-and-review.md) 记录，保持模板整体构图与可读性。
 
 ## 检查结果如何读
 
 - `geometry_passed`：已绑定对象的框是否归属正确、位置一致、无异常相交；不等于排版完整通过。
-- `layout_passed`：只有实际渲染且所需文字测量可用、无检查问题及待核对的疏密/未归属文字时才是 true。无渲染时为 null，缺失/过期测量不能按通过处理。合法静态文字应显式列入保护对象；其有意重叠单独标注，不能把遗留旧标签当成已检查。
+- `layout_passed`：只有实际渲染且所需文字测量可用、无检查问题及待核对的疏密/未归属文字时才是 true。无渲染时为 null，缺失/过期测量不能按通过处理。`warnings` 不自动阻断几何修复，但自动适配、普通动画、字段、超链接和继承占位符警告必须在视觉复核中逐项处理。合法静态文字应显式列入保护对象；其有意重叠单独标注，不能把遗留旧标签当成已检查。
 - 逐项检查计划要求的对齐、锚定、缩进与换行是否已执行，不仅判断文字是否还在框里。
 - PowerPoint 报告保存对象路径、原始坐标、文字实际边界及可用空间。COM 框与 OOXML 页面框核对后，才把文字边界用于页面判断；组坐标未核实时要求人工复查。整组绑定会检查其子文字，不丢弃子对象溢出。
 - 标题文字中心检查是启发式：容差为 2pt 与相应框尺寸 2.5% 中较大者，用于容纳字体侧承与测量误差；不是光学居中的保证。字号、字体缺失另按字体流程处理。
@@ -100,6 +102,6 @@ python scripts/layout.py check exports/layout-fixed-v1.pptx analysis/layout-plan
 
 ## 验证依据
 
-`tests/test_layout.py` 用合成四栏页复现标题堆叠，覆盖嵌套组坐标与反算、字体保留、漏绑/重绑/过期输入、保护表格、动画拒绝、缺失测量、子文字溢出及两轮限制。测试中的模拟渲染用于验证检查分支，不代表真实视觉通过；交付另需 PowerPoint/WPS 实际导出。
+`tests/test_layout.py` 用合成四栏页复现标题堆叠，覆盖嵌套组坐标与反算、字体保留、漏绑/重绑/过期输入、保护表格、普通动画保留与运动路径拒绝、自动适配文字平移、版式/母版占位符继承、缺失测量、子文字溢出及两轮限制。测试中的模拟渲染用于验证检查分支，不代表真实视觉通过；交付另需 PowerPoint/WPS 实际导出。
 
 坐标与测量参考：[Microsoft DrawingML TransformGroup](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.transformgroup)、[PowerPoint TextRange2.BoundLeft](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.textrange2.boundleft)。使用现有 OOXML 与 Pillow 依赖，没有引入新绘图引擎或布局模型服务。

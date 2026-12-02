@@ -69,13 +69,197 @@
     "code_copied": false,
     "runtime_installed": false,
     "sources": [
-      {"url": "https://www.adobe.com/learn/firefly/web/ai-generated-text-effects-with-reference-image", "idea": "Separate target glyph/layout structure from style/material reference."},
-      {"url": "https://spectrum.adobe.com/foundations/composition/attention-hierarchy", "idea": "Typographic scale and pairing for hierarchy; do not import the UI design system."},
-      {"url": "https://github.com/tyxsspa/AnyText2", "idea": "Reference text attributes and per-line control."},
-      {"url": "https://github.com/QwenLM/Qwen-Image-2.1", "idea": "Reference editing and native transparent RGBA assets."},
-      {"url": "https://github.com/QwenLM/Qwen-Image-Layered", "idea": "Separate RGBA layers for extracting existing title art."},
-      {"url": "https://www.behance.net/gallery/83195459/Typography-Design-for-Wushang", "idea": "Author-described combination of calligraphy and contemporary lettering; no artwork redistributed."}
+      {
+        "url": "https://www.adobe.com/learn/firefly/web/ai-generated-text-effects-with-reference-image",
+        "idea": "Separate target glyph/layout structure from style/material reference."
+      },
+      {
+        "url": "https://spectrum.adobe.com/foundations/composition/attention-hierarchy",
+        "idea": "Typographic scale and pairing for hierarchy; do not import the UI design system."
+      },
+      {
+        "url": "https://github.com/tyxsspa/AnyText2",
+        "idea": "Reference text attributes and per-line control."
+      },
+      {
+        "url": "https://github.com/QwenLM/Qwen-Image-2.1",
+        "idea": "Reference editing and native transparent RGBA assets."
+      },
+      {
+        "url": "https://github.com/QwenLM/Qwen-Image-Layered",
+        "idea": "Separate RGBA layers for extracting existing title art."
+      },
+      {
+        "url": "https://www.behance.net/gallery/83195459/Typography-Design-for-Wushang",
+        "idea": "Author-described combination of calligraphy and contemporary lettering; no artwork redistributed."
+      }
     ],
     "boundary": "Optional cover title asset only; model tools orchestrated by the agent, no copied code or model dependency; original page preserved except explicitly selected title objects."
+  },
+  "research_and_roadshow_profile_research": {
+    "reviewed_on": "2026-10-29",
+    "code_copied": false,
+    "runtime_installed": false,
+    "sources": [
+      {
+        "repository": "https://github.com/Daylily-Huang/ScholarFlow",
+        "files": [
+          "skills/editable-research-ppt/SKILL.md",
+          "skills/editable-research-ppt/references/evidence-and-composition.md",
+          "skills/editable-research-ppt/references/publication-policy.md"
+        ],
+        "idea": "Original paper figures are mandatory evidence; source page, figure number, hash and crop are auditable; generated images cannot replace factual figures."
+      },
+      {
+        "repository": "https://github.com/cchhm8888-ctrl/ppt-ing",
+        "files": [
+          "SKILL.md",
+          "references/design-system.md",
+          "references/motion-system.md",
+          "references/qa-checklist.md"
+        ],
+        "idea": "Lock page roles, layout families, six typography roles, design commitments, expected object ids and restrained semantic motion before production."
+      },
+      {
+        "repository": "https://github.com/crazyykhllc-bit/CyberPPT",
+        "files": [
+          "SKILL.md",
+          "references/source-analysis.md",
+          "references/storyline.md",
+          "references/quality-assurance.md"
+        ],
+        "idea": "SCR storyline, action titles, evidence ids and SO WHAT are content gates; editability and visual semantics are both mandatory."
+      },
+      {
+        "repository": "https://github.com/zarazhangrui/frontend-slides",
+        "files": [
+          "SKILL.md",
+          "STYLE_PRESETS.md",
+          "animation-patterns.md"
+        ],
+        "idea": "Separate speaking and reading density, compare three distinct visual directions, and avoid generic card-grid aesthetics."
+      },
+      {
+        "repository": "https://github.com/op7418/guizang-ppt-skill",
+        "files": [
+          "references/swiss-layout-lock.md",
+          "references/presenter-mode.md",
+          "scripts/validate-swiss-deck.mjs"
+        ],
+        "idea": "Use a locked grid and registered layout family, bind images to slots, and plan speaker rhythm and transitions explicitly."
+      },
+      {
+        "repository": "https://github.com/hugohe3/ppt-master",
+        "files": [
+          "skills/ppt-master/SKILL.md",
+          "skills/ppt-master/workflows/edit-native-pptx.md",
+          "docs/powerpoint-svg-mapping.md"
+        ],
+        "idea": "Preserve native editable text, charts, tables, formulas and shapes; unchanged native pages and objects remain the authority."
+      }
+    ],
+    "boundary": "Only profile rules, schemas and QA concepts were absorbed. No HTML runtime, template pack, image API, per-page confirmation gate or external PPT engine was added."
+  },
+  "ppt_master_page_and_image_planning": {
+    "reviewed_on": "2026-11-01",
+    "repository": "https://github.com/hugohe3/ppt-master",
+    "commit": "5e8856be0da8e6bc85c4aa28acc614478f7b7137",
+    "files": [
+      "skills/ppt-master/references/plan-core.md",
+      "skills/ppt-master/references/strategist-template.md",
+      "skills/ppt-master/references/image-base.md",
+      "skills/ppt-master/references/image-searcher.md",
+      "skills/ppt-master/references/image-generator.md",
+      "skills/ppt-master/references/image-layout-patterns.md",
+      "skills/ppt-master/references/template-designer.md",
+      "skills/ppt-master/references/visual-review.md"
+    ],
+    "code_copied": false,
+    "runtime_installed": false,
+    "ideas": [
+      "page roster before execution",
+      "image need and source decided per visual role",
+      "materialize assets before filling",
+      "record pending acquisition rather than silently omit required imagery",
+      "composition vocabulary as template selection guidance",
+      "reviewed page semantics tied to source renders",
+      "visual acceptance against page intent with explicit observation coverage"
+    ],
+    "boundary": "Original SlideFit Python implementation and native OOXML fill. No SVG generator, bundled theme, network downloader or new model API. Semantic and visual choices belong to the agent; scripts validate provenance and bindings."
+  },
+  "vnext_visual_audit": {
+    "code_copied": false,
+    "runtime_installed": false,
+    "sources": [
+      {
+        "url": "https://arxiv.org/abs/2508.03630",
+        "role": "Defect categories for layout, typography, color and images"
+      },
+      {
+        "url": "https://github.com/anthropics/skills/blob/main/skills/pptx/SKILL.md",
+        "role": "Prioritize visual checks for overflow and overlap"
+      },
+      {
+        "url": "https://github.com/MiniMax-AI/minimax-code/blob/main/packages/local-runtime/assets/skills/pptx/references/pitfalls.md",
+        "role": "Static checks plus visual review of actual slide render"
+      }
+    ]
+  },
+  "component_selection_and_narrative": {
+    "code_copied": false,
+    "runtime_installed": false,
+    "sources": [
+      {
+        "url": "https://github.com/hugohe3/ppt-master/blob/main/docs/templates-architecture.md",
+        "role": "Separate visual identity from slide structure"
+      },
+      {
+        "url": "https://github.com/hugohe3/ppt-master/blob/main/skills/ppt-master/references/strategist.md",
+        "role": "Lock audience and evidence before assigning page structure"
+      },
+      {
+        "url": "https://github.com/Rimagination/easyslides/blob/main/ARCHITECTURE.md",
+        "role": "Choose bounded native components using semantic purpose, slot roles and available space"
+      },
+      {
+        "url": "https://aclanthology.org/2025.emnlp-main.728/",
+        "role": "Carry the narrative job and evidence from the outline into editing decisions"
+      },
+      {
+        "url": "https://github.com/singerla/pptx-automizer/blob/main/AI-INSTRUCTOR.md",
+        "role": "Refer to reusable source slide objects by identity and preserve the root template"
+      }
+    ]
+  },
+  "native_library_discovery_research": {
+    "reviewed_on": "2026-12-03",
+    "sources": [
+      {
+        "url": "https://github.com/brycewang-stanford/many-ppt-skills/blob/main/README.en.md",
+        "idea": "Survey across delivery modes and verifiable examples."
+      },
+      {
+        "url": "https://github.com/hugohe3/ppt-master/blob/main/docs/templates-architecture.md",
+        "idea": "Distinguish visual identity, page design and complete deck sources."
+      },
+      {
+        "url": "https://aclanthology.org/2025.emnlp-main.728/",
+        "idea": "Select functional reference slide types against the storyline."
+      },
+      {
+        "url": "https://github.com/LearnPrompt/humanize-ppt/blob/main/SKILL.md",
+        "idea": "Check that each slide advances one audience question, with evidence and transition."
+      },
+      {
+        "url": "https://github.com/Rimagination/easyslides/blob/main/ARCHITECTURE.md",
+        "idea": "Use explicit layout purpose and component input capacity."
+      },
+      {
+        "url": "https://github.com/gnipbao/knowledge-cat-ppt-skill",
+        "idea": "Render and probe actual editable slide objects."
+      }
+    ],
+    "code_copied": false,
+    "runtime_installed": false
   }
 }

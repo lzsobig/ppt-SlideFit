@@ -8,11 +8,14 @@ import hashlib
 import io
 import importlib.metadata
 import json
+import math
 import os
 import posixpath
+import re
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -30,6 +33,7 @@ P = NS['p']
 A = NS['a']
 REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
+MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
 PARSER = X.XMLParser(resolve_entities=False, no_network=True)
 
 
@@ -55,6 +59,19 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def component_library_root(path=None):
+    return Path(path).expanduser().resolve() if path else (Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local/share')) / 'ppt-SlideFit/library').resolve()
+
+
+def finite_number(value):
+    if type(value) not in {int, float}:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def entries(path):
     with zipfile.ZipFile(path) as z:
         if z.testzip():
@@ -72,10 +89,32 @@ def save_package(path, data):
         with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
             for name, payload in data.items():
                 z.writestr(name, payload)
-        os.replace(tmp, path)
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def publish_package(path, data):
+    """Publish a complete ZIP exclusively; never replace a concurrent writer."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix='.publish-') as folder:
+        candidate = Path(folder) / 'complete.pptx'
+        save_package(candidate, data)
+        os.link(candidate, path)
+
+
+def write_new_json(path, value):
+    with Path(path).open('x', encoding='utf-8') as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
 
 
 def refs(path):
@@ -105,6 +144,14 @@ def resolve(part, target):
     return target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join(posixpath.dirname(part), target))
 
 
+def blip_fill_node(node):
+    if node.tag == f'{{{P}}}pic':
+        return node.find(f'{{{P}}}blipFill')
+    if node.tag == f'{{{P}}}sp':
+        return node.find(f'{{{P}}}spPr/{{{A}}}blipFill')
+    return None
+
+
 def analyze(path):
     path = Path(path).resolve()
     data = entries(path)
@@ -117,13 +164,16 @@ def analyze(path):
             nv = node.xpath('./*/p:cNvPr', namespaces=NS)[0]
             text_nodes = node.xpath('./p:txBody//a:t', namespaces=NS)
             paragraphs = node.xpath('./p:txBody/a:p', namespaces=NS)
+            fill = blip_fill_node(node)
+            has_image = fill is not None and fill.find(f'{{{A}}}blip') is not None
             slide['objects'].append({
                 'shape_id': ident, 'name': nv.get('name'),
                 'type': X.QName(node).localname, 'geometry_xml': geometry(node),
                 'text_nodes': [t.text or '' for t in text_nodes],
                 'paragraphs': [[t.text or '' for t in p.xpath('.//a:t', namespaces=NS)] for p in paragraphs],
                 'run_properties': [X.tostring(t.getparent().find(f'{{{A}}}rPr')).decode() if t.getparent().find(f'{{{A}}}rPr') is not None else None for t in text_nodes],
-                'image': bool(node.xpath('./p:blipFill/a:blip', namespaces=NS)),
+                'image': has_image,
+                'image_fill_kind': ('pic' if node.tag == f'{{{P}}}pic' else 'shape_fill') if has_image else None,
                 'grouped': X.QName(node.getparent()).localname == 'grpSp',
             })
         slide['transition_xml'] = [X.tostring(n).decode() for n in root.xpath('//p:transition', namespaces=NS)]
@@ -183,18 +233,25 @@ def replace_text(node, edit):
 
 def replace_image(data, part, root, edit, plan_dir):
     node = target_object(root, edit, edit['_source_slide'])
-    blips = node.xpath('./p:blipFill/a:blip', namespaces=NS)
+    fill = blip_fill_node(node)
+    blips = fill.findall(f'{{{A}}}blip') if fill is not None else []
     if len(blips) != 1 or blips[0].get(f'{{{R}}}link'):
         raise ValueError('Only ordinary embedded pictures can be replaced')
     if blips[0].xpath('./a:extLst', namespaces=NS):
         raise ValueError('Picture has alternate image representations; replace explicitly in PowerPoint')
+    if fill.find(f'{{{A}}}tile') is not None:
+        raise ValueError('Tiled picture fills require explicit manual handling')
+    frame = node.find(f'{{{P}}}spPr')
+    shape_fill = node.tag == f'{{{P}}}sp'
+    if shape_fill and frame.find(f'{{{A}}}custGeom') is not None:
+        raise ValueError('Custom-geometry picture fills require explicit manual handling')
     image_path = (plan_dir / edit['path']).resolve()
     image_bytes = image_path.read_bytes()
     if edit.get('image_sha256') and hashlib.sha256(image_bytes).hexdigest() != edit['image_sha256']:
         raise ValueError('Replacement image changed after planning')
     with Image.open(io.BytesIO(image_bytes)) as im:
-        if getattr(im, 'is_animated', False):
-            raise ValueError('Animated picture requires explicit manual handling')
+        if getattr(im, 'is_animated', False) or im.format in {'GIF', 'WMF', 'EMF'}:
+            raise ValueError('Animated or unsupported picture requires explicit manual handling')
         im = ImageOps.exif_transpose(im).convert('RGBA')
         source = im.copy()
     relroot = xml(data[rels_name(part)])
@@ -203,13 +260,29 @@ def replace_image(data, part, root, edit, plan_dir):
     if rel is None or not rel.get('Type', '').endswith('/image'):
         raise ValueError('Missing picture relationship')
     old_part = resolve(part, rel.get('Target'))
-    # Fit into original source bitmap dimensions, preserving srcRect and frame XML.
-    with Image.open(io.BytesIO(data[old_part])) as original:
-        size = original.size
+    mode = edit.get('fit', 'cover')
+    if mode not in ('contain', 'cover', 'stretch'):
+        raise ValueError('Picture fit must be contain, cover or stretch')
+    padding = edit.get('pad_color', 'transparent')
+    if ('pad_color' in edit and mode != 'contain') or not (
+        padding == 'transparent' or isinstance(padding, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', padding)
+    ):
+        raise ValueError('pad_color requires contain and must be transparent or #RRGGBB')
     crop = edit.get('crop_center', [0.5, 0.5])
-    if len(crop) != 2 or any(not isinstance(c, (int, float)) or not 0 <= c <= 1 for c in crop):
+    if not isinstance(crop, (list, tuple)) or len(crop) != 2 or any(not finite_number(c) or not 0 <= c <= 1 for c in crop):
         raise ValueError('crop_center must contain two numbers between zero and one')
-    fitted = ImageOps.fit(source, size, method=Image.Resampling.LANCZOS, centering=tuple(crop))
+    if mode == 'contain':
+        fitted = contain_picture(node, source, padding)
+    elif shape_fill or mode == 'stretch':
+        size = picture_fit_size(node, source, preserve_aspect=mode == 'cover')
+        reset_picture_crop(fill)
+        fitted = (ImageOps.fit(source, size, method=Image.Resampling.LANCZOS, centering=tuple(crop))
+                  if mode == 'cover' else source.resize(size, Image.Resampling.LANCZOS))
+    else:
+        # Legacy cover works in source bitmap pixels and retains the template crop.
+        with Image.open(io.BytesIO(data[old_part])) as original:
+            size = original.size
+        fitted = ImageOps.fit(source, size, method=Image.Resampling.LANCZOS, centering=tuple(crop))
     buffer = io.BytesIO()
     fitted.save(buffer, format='PNG')
     payload = buffer.getvalue()
@@ -229,6 +302,60 @@ def replace_image(data, part, root, edit, plan_dir):
     if not any(n.get('Extension', '').lower() == 'png' for n in ct):
         X.SubElement(ct, f'{{{CT}}}Default', Extension='png', ContentType='image/png')
     data['[Content_Types].xml'] = dump_xml(ct)
+
+
+def picture_fit_size(node, image, *, preserve_aspect=True):
+    frame = node.find(f'{{{P}}}spPr')
+    extent = frame.find(f'{{{A}}}xfrm/{{{A}}}ext') if frame is not None else None
+    if extent is None:
+        raise ValueError('Picture fitting needs explicit frame dimensions')
+    if preserve_aspect:
+        for group in node.iterancestors(f'{{{P}}}grpSp'):
+            transform = group.find(f'{{{P}}}grpSpPr/{{{A}}}xfrm')
+            outer = transform.find(f'{{{A}}}ext') if transform is not None else None
+            inner = transform.find(f'{{{A}}}chExt') if transform is not None else None
+            if outer is None or inner is None or int(outer.get('cx')) * int(inner.get('cy')) != int(outer.get('cy')) * int(inner.get('cx')):
+                raise ValueError('Aspect-preserving fit needs a group without nonuniform scaling')
+    width, height = int(extent.get('cx')), int(extent.get('cy'))
+    if min(width, height) <= 0:
+        raise ValueError('Picture fitting needs positive frame dimensions')
+    longest = min(4096, max(image.size))
+    return tuple(max(1, round(longest * side / max(width, height))) for side in (width, height))
+
+
+def reset_picture_crop(fill):
+    stretch = fill.find(f'{{{A}}}stretch')
+    if stretch is None:
+        stretch = X.SubElement(fill, f'{{{A}}}stretch')
+        X.SubElement(stretch, f'{{{A}}}fillRect')
+    for box in (fill.find(f'{{{A}}}srcRect'), stretch.find(f'{{{A}}}fillRect')):
+        if box is not None:
+            for key in ('l', 't', 'r', 'b'):
+                box.attrib.pop(key, None)
+
+
+def contain_picture(node, image, pad_color='transparent'):
+    """Fit the entire image into a rectangular, undistorted frame."""
+    frame = node.find(f'{{{P}}}spPr')
+    fill = blip_fill_node(node)
+    preset = frame.find(f'{{{A}}}prstGeom')
+    allowed = {'rect', 'roundRect'} if node.tag == f'{{{P}}}sp' else {'rect'}
+    if (frame.find(f'{{{A}}}custGeom') is not None
+            or (preset is not None and preset.get('prst') not in allowed)
+            or (node.tag == f'{{{P}}}pic' and fill.find(f'{{{A}}}stretch') is None)):
+        raise ValueError('Contain needs an ordinary rectangular picture frame')
+    size = picture_fit_size(node, image)
+    scale = min(size[0] / image.width, size[1] / image.height)
+    dimensions = tuple(max(1, round(side * scale)) for side in image.size)
+    resized = image.resize(dimensions, Image.Resampling.LANCZOS)
+    canvas = Image.new('RGBA', size, (0, 0, 0, 0) if pad_color == 'transparent' else pad_color)
+    origin = ((size[0] - resized.width) // 2, (size[1] - resized.height) // 2)
+    if pad_color == 'transparent':
+        canvas.paste(resized, origin)
+    else:
+        canvas.alpha_composite(resized, origin)
+    reset_picture_crop(fill)
+    return canvas
 
 
 def borrow_reasons(source_root, node, package=None, part=None):
@@ -258,6 +385,25 @@ def borrow_reasons(source_root, node, package=None, part=None):
                 elif resolve(part, rel.get('Target')) not in package:
                     reasons.append('missing_image_resource')
     return reasons
+
+
+def translate_object(new, data, position):
+    """Translate an original object at native size and return its slide-space box."""
+    if not isinstance(position, dict) or set(position) != {'x', 'y'} or any(type(v) is not int or v < 0 for v in position.values()):
+        raise ValueError('position_emu must contain nonnegative integer x/y only; scaling is not supported')
+    xforms = new.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm', namespaces=NS)
+    if len(xforms) != 1:
+        raise ValueError('Component requires an explicit transform for translation')
+    if int(xforms[0].get('rot', '0')) % 21600000:
+        raise ValueError('Rotated component translation requires a visual placement workflow')
+    off, ext = xforms[0].find(f'{{{A}}}off'), xforms[0].find(f'{{{A}}}ext')
+    if off is None or ext is None or any(int(ext.get(k, '0')) <= 0 for k in ('cx', 'cy')):
+        raise ValueError('Component transform is incomplete')
+    size = xml(data['ppt/presentation.xml']).find(f'{{{P}}}sldSz')
+    if position['x'] + int(ext.get('cx')) > int(size.get('cx')) or position['y'] + int(ext.get('cy')) > int(size.get('cy')):
+        raise ValueError('Translated component extends beyond the page')
+    off.set('x', str(position['x'])); off.set('y', str(position['y']))
+    return dict(x=position['x'], y=position['y'], cx=int(ext.get('cx')), cy=int(ext.get('cy')))
 
 
 def borrow_object(data, source_data, source_refs, root, part, edit, plan_dir=None):
@@ -291,21 +437,7 @@ def borrow_object(data, source_data, source_refs, root, part, edit, plan_dir=Non
         nv.set('name', f"Workbench {next_id} {nv.get('name', '')}")
         next_id += 1
     if 'position_emu' in edit:
-        position = edit['position_emu']
-        if not isinstance(position, dict) or set(position) != {'x', 'y'} or any(type(v) is not int or v < 0 for v in position.values()):
-            raise ValueError('position_emu must contain nonnegative integer x/y only; scaling is not supported')
-        xforms = new.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm', namespaces=NS)
-        if len(xforms) != 1:
-            raise ValueError('Component requires an explicit transform for translation')
-        if int(xforms[0].get('rot', '0')) % 21600000:
-            raise ValueError('Rotated component translation requires a visual placement workflow')
-        off, ext = xforms[0].find(f'{{{A}}}off'), xforms[0].find(f'{{{A}}}ext')
-        if off is None or ext is None:
-            raise ValueError('Component transform is incomplete')
-        size = xml(data['ppt/presentation.xml']).find(f'{{{P}}}sldSz')
-        if position['x'] + int(ext.get('cx')) > int(size.get('cx')) or position['y'] + int(ext.get('cy')) > int(size.get('cy')):
-            raise ValueError('Translated component extends beyond the page')
-        off.set('x', str(position['x'])); off.set('y', str(position['y']))
+        translate_object(new, data, edit['position_emu'])
     # Copy image relationships, leaving original media immutable.
     src_rels = xml(source_data[rels_name(srcpart)]) if rels_name(srcpart) in source_data else X.Element(f'{{{REL}}}Relationships')
     dst_rels = xml(data[rels_name(part)])
@@ -359,13 +491,25 @@ def borrow_object(data, source_data, source_refs, root, part, edit, plan_dir=Non
     return new_id
 
 
-def fingerprint(node, image_ids=False):
+def fingerprint(node, image_ids=False, contain_ids=()):
     node = copy.deepcopy(node)
     for text in node.xpath('.//a:t', namespaces=NS):
         text.text = ''
     if image_ids:
         for blip in node.xpath('.//a:blip', namespaces=NS):
             blip.attrib.pop(f'{{{R}}}embed', None)
+    for ident, picture in objects(node).items():
+        fill = blip_fill_node(picture)
+        if ident not in contain_ids or fill is None:
+            continue
+        stretch = fill.find(f'{{{A}}}stretch')
+        for box in fill.xpath('./a:srcRect | ./a:stretch/a:fillRect', namespaces=NS):
+            for key in ('l', 't', 'r', 'b'):
+                box.attrib.pop(key, None)
+            if not box.attrib and not len(box):
+                box.getparent().remove(box)
+        if stretch is not None and not stretch.attrib and not len(stretch):
+            fill.remove(stretch)
     # Expanded names avoid namespace prefix differences introduced by serializers.
     def shape(n):
         return (n.tag, tuple(sorted(n.attrib.items())), n.text or '', tuple(shape(c) for c in n))
@@ -396,19 +540,51 @@ def validate(path):
                     target = resolve(owner, rel.get('Target', '').split('#')[0])
                     if target not in data:
                         errors.append(f'Missing relationship target: {name} -> {target}')
-    for ref in refs(path):
+    slide_refs = refs(path)
+    for ref in slide_refs:
         root = xml(data[ref.part_name])
-        ids = root.xpath('//p:cNvPr/@id', namespaces=NS)
-        if len(ids) != len(set(ids)):
-            errors.append(f'Duplicate shape IDs on slide {ref.index}')
-    return {'pptx': str(Path(path).resolve()), 'slides': len(refs(path)), 'errors': errors, 'passed': not errors, 'visual_review': 'not_performed'}
+        if duplicates := duplicate_shape_ids(root):
+            errors.append(f'Duplicate shape IDs on slide {ref.index}: {", ".join(duplicates)}')
+    warnings = []
+    if not errors:
+        from deck_audit import scan
+        try:
+            warnings = scan(data, slide_refs)['findings']
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            warnings = [{'kind': 'static_preflight_unavailable', 'severity': 'warning', 'detail': str(exc)}]
+    return {'pptx': str(Path(path).resolve()), 'slides': len(slide_refs), 'errors': errors, 'warnings': warnings,
+            'passed': not errors, 'visual_review': 'not_performed'}
+
+
+def duplicate_shape_ids(root):
+    contexts = {}
+    duplicates = set()
+    for node in root.iter(f'{{{P}}}cNvPr'):
+        ident = node.get('id')
+        if ident is None:
+            continue
+        branches = {ancestor.getparent(): ancestor for ancestor in node.iterancestors()
+                    if ancestor.tag in (f'{{{MC}}}Choice', f'{{{MC}}}Fallback')
+                    and ancestor.getparent().tag == f'{{{MC}}}AlternateContent'}
+        previous = contexts.setdefault(ident, [])
+        if any(not any(block in seen and seen[block] != branch for block, branch in branches.items())
+               for seen in previous):
+            duplicates.add(ident)
+        previous.append(branches)
+    return sorted(duplicates)
 
 
 def apply(source, plan_path, output):
+    from native_review import apply_navigation, apply_notes, navigation_plan, prune, readback
+
     source, plan_path, output = Path(source).resolve(), Path(plan_path).resolve(), Path(output).resolve()
     if output == source or output.exists():
         raise ValueError('Output must be a new file; source and existing outputs are protected')
-    plan = read_json(plan_path)
+    plan_bytes = plan_path.read_bytes()
+    plan = json.loads(plan_bytes.decode('utf-8-sig'))
+    if 'storyboard_binding' in plan:
+        from storyboard import verify_binding
+        verify_binding(plan)
     if 'registry_binding' in plan:
         from registry import verify_plan_binding
         verify_plan_binding(plan)
@@ -416,6 +592,15 @@ def apply(source, plan_path, output):
         raise ValueError('Missing or stale source_sha256; analyze the current template first')
     if not plan.get('slides'):
         raise ValueError('Plan must contain slides')
+    for page in plan['slides']:
+        for edit in page.get('chart_edits', []):
+            categories, series = edit.get('categories'), edit.get('series')
+            if not isinstance(categories, list) or not categories or not isinstance(series, list) or not series:
+                raise ValueError('Chart edits require categories and series')
+            for item in series:
+                values = item.get('values') if isinstance(item, dict) else None
+                if not isinstance(values, list) or len(values) != len(categories) or any(not finite_number(v) for v in values):
+                    raise ValueError('Chart values must be finite numbers matching categories')
     library = analyze(source)
     basic = copy.deepcopy(plan)
     # Custom replacements operate on exact runs after native slide cloning.
@@ -423,12 +608,18 @@ def apply(source, plan_path, output):
         item['replacements'] = []
         if not 1 <= int(item['source_slide']) <= len(library['slides']):
             raise ValueError('source_slide is outside the template')
-        if item.get('transition', 'keep') != 'keep' or item.get('notes') or item.get('speaker_notes'):
-            raise ValueError('This adapter preserves transitions/notes; use a separate explicit enhancement workflow')
+        if item.get('transition', 'keep') != 'keep':
+            raise ValueError('This adapter preserves transitions; use a separate explicit enhancement workflow')
+        if 'notes' in item and not isinstance(item['notes'], str):
+            raise ValueError('notes must be a string')
+        if item.get('speaker_notes'):
+            raise ValueError('Use the notes field for speaker notes')
+        item.pop('notes', None)
     report = check_plan(library, basic)
     if report['summary']['error']:
         raise ValueError('Template plan failed checks: ' + json.dumps(report['results'], ensure_ascii=False))
     src_data, source_refs = entries(source), refs(source)
+    navigation = navigation_plan(src_data, source_refs, plan['slides'])
     pres = xml(src_data['ppt/presentation.xml'])
     sequence_changed = [int(s['source_slide']) for s in plan['slides']] != list(range(1, len(source_refs) + 1))
     if sequence_changed and (pres.find(f'{{{P}}}custShowLst') is not None or pres.xpath('.//*[local-name()="sectionLst"]')):
@@ -445,7 +636,8 @@ def apply(source, plan_path, output):
                 cell = table.findall(f'{{{A}}}tr')[int(cell_edit['row'])].findall(f'{{{A}}}tc')[int(cell_edit['col'])]
                 if cell.xpath('.//a:fld', namespaces=NS) or any(len(p.xpath('.//a:t', namespaces=NS)) > 1 for p in cell.findall(f'{{{A}}}txBody/{{{A}}}p')):
                     raise ValueError('Rich-text or dynamic table cells require explicit handling')
-    with tempfile.TemporaryDirectory(prefix='ppt-workbench-') as tmp:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.ppt-workbench-') as tmp:
         clone = Path(tmp) / 'clone.pptx'
         apply_plan(source, basic, clone, transition='keep')
         data, outrefs = entries(clone), refs(clone)
@@ -473,13 +665,16 @@ def apply(source, plan_path, output):
                 replace_image(data, ref.part_name, root, dict(edit, _source_slide=source_index), plan_path.parent)
             borrowed = [borrow_object(data, src_data, source_refs, root, ref.part_name, edit, plan_path.parent) for edit in item.get('borrow_objects', [])]
             image_ids = {str(e.get('shape_id') or e['slot_id'].split('_sh')[-1]) for e in item.get('image_edits', [])}
+            contain_ids = {str(e.get('shape_id') or e['slot_id'].split('_sh')[-1])
+                           for e in item.get('image_edits', []) if (e.get('fit') in ('contain', 'stretch')
+                               or target_object(root, e, source_index).tag == f'{{{P}}}sp')}
             # Chart frame IDs can change because dependencies are cloned; their frame styling stays checked.
             for ident, old in objects(original).items():
                 current = objects(root).get(ident)
                 contains_replaced_image = bool(
-                    set(old.xpath('.//p:pic/p:nvPicPr/p:cNvPr/@id', namespaces=NS)) & image_ids
+                    set(objects(old)) & image_ids
                 ) or ident in image_ids
-                if current is None or fingerprint(old, contains_replaced_image) != fingerprint(current, contains_replaced_image):
+                if current is None or fingerprint(old, contains_replaced_image, contain_ids) != fingerprint(current, contains_replaced_image, contain_ids):
                     # Table text is ignored by fingerprint; chart rIds can legitimately change.
                     if current is not None and old.tag == f'{{{P}}}graphicFrame':
                         oc, cc = copy.deepcopy(old), copy.deepcopy(current)
@@ -489,21 +684,123 @@ def apply(source, plan_path, output):
                         if fingerprint(oc, contains_replaced_image) == fingerprint(cc, contains_replaced_image):
                             continue
                     raise ValueError(f'Unexpected style/object change: slide {index}, shape {ident}')
+            if navigation[index - 1]:
+                apply_navigation(data, root, ref.part_name, outrefs, navigation[index - 1])
+            if 'notes' in item:
+                apply_notes(data, ref.part_name, item['notes'])
             data[ref.part_name] = dump_xml(root)
             audit.append({'output_slide': index, 'source_slide': source_index, 'purpose': item.get('purpose'), 'borrowed_shape_ids': borrowed, 'styles_preserved': True})
         candidate = Path(tmp) / 'candidate.pptx'
+        if any(navigation) or any('notes' in item for item in plan['slides']):
+            prune(data)
         save_package(candidate, data)
         validation = validate(candidate)
         if not validation['passed']:
             raise ValueError(json.dumps(validation, ensure_ascii=False))
-        save_package(output, data)
-    result = {'output': str(output), 'source_sha256': sha(source), 'output_sha256': sha(output), 'mapping': audit, 'validation': validate(output), 'capacity': 'Requires rendered PowerPoint inspection; no automatic shrinking applied'}
-    write_json(output.with_suffix('.audit.json'), result)
+        readback_report = readback(candidate, plan, source, scan_placeholders=False, plan_dir=plan_path.parent)
+        if not readback_report['passed']:
+            raise ValueError(json.dumps(readback_report['errors'], ensure_ascii=False))
+        readback_report['pptx'] = str(output)
+        if output.with_suffix('.audit.json').exists():
+            raise ValueError('Audit output already exists')
+        os.link(candidate, output)
+    validation['pptx'] = str(output)
+    result = {'output': str(output), 'source_sha256': sha(source), 'output_sha256': sha(output), 'mapping': audit, 'plan_sha256': hashlib.sha256(plan_bytes).hexdigest(), 'source_slide_count': len(source_refs), 'validation': validation, 'readback': readback_report, 'capacity': 'Requires rendered PowerPoint inspection; no automatic shrinking applied'}
+    write_new_json(output.with_suffix('.audit.json'), result)
     return result
+
+
+def install_health(root=None):
+    root = Path(root).resolve() if root is not None else Path(__file__).resolve().parents[1]
+    required = [
+        'SKILL.md',
+        'references/design-brief.md',
+        'references/layout.md',
+        'references/page-planning.md',
+        'references/composition-and-review.md',
+        'references/roadshow.md',
+        'references/career-defense.md',
+        'references/scientific-template.md',
+        'references/pdf-assets.md',
+        'scripts/layout.py',
+        'scripts/profile.py',
+        'scripts/media_assets.py',
+        'scripts/pdf_assets.py',
+        'scripts/native_review.py',
+        'scripts/storyboard.py',
+        'scripts/page_design.py',
+        'scripts/reflow.py',
+        'scripts/render_powerpoint.py',
+        'scripts/workbench.py',
+        'scripts/media_gc.py',
+        'scripts/workspace.py',
+        'scripts/deck_audit.py',
+        'tests/test_layout.py',
+        'tests/test_profile.py',
+        'tests/test_storyboard.py',
+        'tests/test_page_design.py',
+    ]
+    missing = [name for name in required if not (root / name).is_file()]
+    result = {'ok': not missing, 'root': str(root), 'missing': missing, 'manifest_verified': None}
+    manifest_path = root / '.install-manifest.json'
+    if manifest_path.is_file():
+        try:
+            manifest = read_json(manifest_path)
+            if (not isinstance(manifest, dict) or manifest.get('schema') != 'ppt-slidefit-install.v1'
+                    or not isinstance(manifest.get('files'), list) or not manifest['files']):
+                raise ValueError('Install manifest must contain a files list')
+            errors = []
+            seen = set()
+            for item in manifest.get('files', []):
+                if not isinstance(item, dict):
+                    raise ValueError('Invalid install manifest entry')
+                name = item.get('path')
+                expected = item.get('sha256')
+                if isinstance(name, str):
+                    name = name.replace('\\', '/')
+                if (not isinstance(name, str) or not name or Path(name).anchor or ':' in name or '..' in Path(name).parts
+                        or name in seen):
+                    raise ValueError('Invalid or duplicate install path')
+                seen.add(name)
+                path = root / name if isinstance(name, str) else None
+                if path is not None and not path.resolve().is_relative_to(root.resolve()):
+                    errors.append({'path': name, 'kind': 'outside_install'})
+                elif path is None or not path.is_file():
+                    errors.append({'path': name, 'kind': 'missing'})
+                elif not isinstance(expected, str) or sha(path) != expected:
+                    errors.append({'path': name, 'kind': 'changed'})
+            for name in required:
+                if name not in seen:
+                    errors.append({'path': name, 'kind': 'not_in_manifest'})
+            result['manifest_verified'] = not errors
+            result['manifest_errors'] = errors
+            result['ok'] = result['ok'] and not errors
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            result['manifest_verified'] = False
+            result['manifest_errors'] = [{'kind': 'invalid_manifest', 'detail': str(exc)}]
+            result['ok'] = False
+    return result
+
+
+def compare_install(source, installed):
+    source, installed = Path(source).resolve(), Path(installed).resolve()
+    health = install_health(installed)
+    differences = []
+    if health.get('manifest_verified'):
+        for item in read_json(installed / '.install-manifest.json')['files']:
+            name = item['path'].replace('\\', '/')
+            current = source / name
+            if not current.is_file():
+                differences.append({'path': name, 'kind': 'absent_from_source'})
+            elif sha(current) != item['sha256']:
+                differences.append({'path': name, 'kind': 'different_from_source'})
+    return {'source': str(source), 'installation': health, 'differences': differences,
+            'passed': health.get('manifest_verified') is True and not differences}
 
 
 def doctor():
     result = {'python': sys.executable, 'pillow': Image.__version__, 'commands': {c: shutil.which(c) for c in ['soffice', 'pdftoppm', 'pandoc', 'dot']}}
+    result['skill_install'] = install_health()
     automizer_package = Path(__file__).resolve().parents[1] / 'backends/automizer/node_modules/pptx-automizer/package.json'
     result['object_import_backend'] = {'node': shutil.which('node'), 'pptx_automizer': read_json(automizer_package)['version'] if automizer_package.is_file() else None,
                                       'scope': 'optional compatible-object import; core fill does not depend on Node'}
@@ -513,6 +810,10 @@ def doctor():
         registry_validator = None
     result['component_registry'] = {'jsonschema': registry_validator, 'tested_version': '4.26.0',
                                     'scope': 'optional local template cache and parameter contracts; install requirements-registry.txt'}
+    try:
+        result['pdf_assets'] = {'pymupdf': importlib.metadata.version('PyMuPDF')}
+    except importlib.metadata.PackageNotFoundError:
+        result['pdf_assets'] = {'pymupdf': None, 'scope': 'optional local PDF preview and cropping'}
     if sys.platform == 'win32':
         import winreg
         for hive in [winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER]:
@@ -528,18 +829,76 @@ def doctor():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
-    sub.add_parser('doctor')
+    a = sub.add_parser('doctor'); a.add_argument('--against-install')
     a = sub.add_parser('analyze'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('apply'); a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('validate'); a.add_argument('pptx'); a.add_argument('-o', '--output')
+    a = sub.add_parser('readback')
+    a.add_argument('pptx'); a.add_argument('--plan', required=True); a.add_argument('--template', required=True)
+    a.add_argument('--stale-term', action='append', default=[]); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('index'); a.add_argument('directory'); a.add_argument('-o', '--output', required=True)
+    for name in ('gc', 'export', 'audit-deck'):
+        a = sub.add_parser(name)
+        a.add_argument('pptx')
+        a.add_argument('-o', '--output', required=True)
+        if name == 'export':
+            a.add_argument('--max-mb', type=float, default=50)
+            a.add_argument('--mode', choices=('editable', 'rasterized-4k'), default='editable')
+            a.add_argument('--dpi', type=int, default=220)
+        elif name == 'audit-deck':
+            a.add_argument('--markdown')
+            a.add_argument('--target-minutes', type=float)
+    workspace_parser = sub.add_parser('workspace').add_subparsers(dest='action', required=True)
+    a = workspace_parser.add_parser('init'); a.add_argument('pptx'); a.add_argument('--dir', required=True)
+    a = workspace_parser.add_parser('revise'); a.add_argument('dir'); a.add_argument('plan')
+    a.add_argument('--from', dest='parent'); a.add_argument('--render', action='store_true')
+    a = workspace_parser.add_parser('publish'); a.add_argument('dir'); a.add_argument('-o', '--output', required=True)
+    a.add_argument('--rev'); a.add_argument('--gc', action='store_true'); a.add_argument('--max-mb', type=float)
+    a = workspace_parser.add_parser('archive'); a.add_argument('dir'); a.add_argument('--keep', nargs='+', required=True)
+    a.add_argument('--archive-dir', default='_过程归档')
     args = p.parse_args()
-    if args.cmd == 'doctor': result = doctor()
+    if args.cmd == 'doctor':
+        result = doctor()
+        if args.against_install:
+            result['source_comparison'] = compare_install(Path(__file__).resolve().parents[1], args.against_install)
+            result['passed'] = result['source_comparison']['passed']
     elif args.cmd == 'analyze': result = analyze(args.pptx); write_json(args.output, result)
     elif args.cmd == 'apply': result = apply(args.pptx, args.plan, args.output)
     elif args.cmd == 'validate':
         result = validate(args.pptx)
         if args.output: write_json(args.output, result)
+    elif args.cmd == 'gc':
+        from media_gc import gc_package
+        result = gc_package(args.pptx, args.output)
+    elif args.cmd == 'export':
+        from media_gc import export_delivery
+        result = export_delivery(args.pptx, args.output, max_mb=args.max_mb, mode=args.mode, target_dpi=args.dpi)
+    elif args.cmd == 'audit-deck':
+        from deck_audit import audit, markdown
+        output = Path(args.output).resolve()
+        md = Path(args.markdown).resolve() if args.markdown else None
+        if output.exists() or (md is not None and (md == output or md.exists())):
+            raise ValueError('Use new audit output paths')
+        result = audit(args.pptx, args.target_minutes)
+        write_new_json(output, result)
+        if md is not None:
+            with md.open('x', encoding='utf-8') as stream:
+                stream.write(markdown(result))
+    elif args.cmd == 'workspace':
+        import workspace
+        if args.action == 'init':
+            result = workspace.init(args.pptx, args.dir)
+        elif args.action == 'revise':
+            result = workspace.revise(args.dir, args.plan, parent=args.parent, render_preview=args.render)
+        elif args.action == 'publish':
+            result = workspace.publish(args.dir, args.output, revision=args.rev, gc=args.gc, max_mb=args.max_mb)
+        else:
+            result = workspace.archive(args.dir, keep=args.keep, archive_dir=args.archive_dir)
+    elif args.cmd == 'readback':
+        from native_review import readback
+        result = readback(args.pptx, read_json(args.plan), args.template, args.stale_term,
+                          plan_dir=Path(args.plan).resolve().parent)
+        write_new_json(Path(args.output), result)
     else:
         # Explicitly named library root only; index contains metadata, no mutation of templates.
         root = Path(args.directory).resolve()
@@ -556,7 +915,7 @@ def main():
     if args.cmd in {'analyze', 'index'}:
         print(json.dumps({'output': str(Path(args.output).resolve()), 'slides': len(result.get('slides', [])), 'templates': len(result.get('templates', [])), 'errors': result.get('errors', [])}, ensure_ascii=False))
     else: print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 1 if result.get('passed') is False else 0
+    return 1 if result.get('passed') is False or result.get('limit_not_met') else 0
 
 
 if __name__ == '__main__':

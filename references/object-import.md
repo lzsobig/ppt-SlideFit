@@ -47,7 +47,7 @@ python scripts/render_powerpoint.py exports/with-imported-objects.pptx -o valida
 3. 检查原有对象文字、样式、动画和切换未变；校验后输出新文件与 `.imports.json`。
 4. 在实际 PowerPoint 预览中检查原位置是否合适、有无遮挡、颜色字体及图片裁剪是否一致。
 
-原坐标和尺寸默认不变；适配器不自动挪动原对象避让。模型必须先找匹配的空位，不能为了把借入对象塞进去大改模板。
+原坐标和尺寸默认保留。需要平移时，在导入项内填写 `position_emu: {"x": 6000000, "y": 4800000}` 和目标页 `protect_shape_ids`。执行时复核原生尺寸、页面边界、保护对象及本次已放置的组件。组合内部坐标保持原样。由库检索返回的 `registered_component` 同时校验来源注册修订，配合 schema 的 `props` 填写原有可编辑文字。先核对实际目标页号，页重排时以成稿顺序为准。
 
 ## 当前支持与边界
 

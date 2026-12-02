@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Find reviewed local pages and native components by their intended use."""
+from pathlib import Path
+
+import components as atlas
+import registry as reg
+import workbench as w
+from import_objects import check_inheritance, physical_number
+from layout import place_component, placement_region
+from recommend import KINDS, composition_pattern, load_primary, score_slide
+
+
+def local_entries(library, only=None):
+    root = reg.library_root(library)
+    aliases = w.read_json(root / 'template-labels.json') if (root / 'template-labels.json').is_file() else {}
+    templates = root / 'templates'
+    ids = only if only is not None else [p.parent.name for p in sorted(templates.glob('*/active.json')) if reg.HASH.fullmatch(p.parent.name)]
+    result, warnings = {}, []
+    for ident in dict.fromkeys(ids):
+        try:
+            loaded = reg.load(library, ident)
+            primary = load_primary(loaded['root'] / 'analysis.json')
+            catalog = loaded['root'] / 'page-catalog.json'
+            pages = w.read_json(catalog)['pages'] if 'page-catalog.json' in loaded['manifest']['files'] else []
+            label = aliases.get(ident, {})
+            receipt = loaded['root'] / 'previews/render-report.json'
+            original = w.read_json(receipt).get('source') if 'previews/render-report.json' in loaded['manifest']['files'] else None
+            original_name = Path(original).stem if original else ident[:12]
+            result[ident] = dict(loaded=loaded, primary=primary, pages=pages,
+                                 name=label.get('name', original_name), family=label.get('family', ident),
+                                 design_source=label.get('design_source', ident), purpose=label.get('purpose', ''))
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            warnings.append({'template_id': ident, 'reason': str(exc)})
+    return result, warnings
+
+
+def source_preview(loaded, slide):
+    asset = f'previews/slide-{slide:03d}.png'
+    return str(reg.cache_file(loaded['root'], asset)) if asset in loaded['manifest']['files'] else None
+
+
+def page_matches(message, entries, target=None):
+    pattern = composition_pattern(message)
+    candidates = []
+    for ident, entry in entries.items():
+        for page in entry['pages']:
+            if not page['reviewed']:
+                continue
+            sem = page['semantics']
+            purpose = message.get('page_use')
+            fits_purpose = bool(purpose and purpose in sem.get('uses', []))
+            fits_pattern = bool(pattern and sem['pattern'] == pattern)
+            candidate = score_slide(message, entry['primary']['slides'][page['slide'] - 1])
+            if not candidate['estimated_fit']:
+                continue
+            score = (fits_purpose, fits_pattern, candidate['score'])
+            if message['kind'] not in ('cover', 'section') and sem['pattern'] == 'title-led':
+                continue
+            if purpose and not (fits_purpose or fits_pattern):
+                continue
+            preview = source_preview(entry['loaded'], page['slide'])
+            if not preview:
+                continue
+            candidate.update(template_id=ident, template_name=entry['name'], family=entry['family'],
+                             source_pptx=str(entry['loaded']['source']), preview=preview,
+                             template_purpose=entry['purpose'],
+                             registry_revision=entry['loaded']['revision'], template_semantics=sem,
+                             page_use_match=fits_purpose, composition_match=fits_pattern,
+                             reason=sem['purpose'], scope='same_template' if ident == target else 'library')
+            # A grouped donor copy keeps the same page design as its original.
+            candidates.append((candidate, score, entry['design_source'], ident != entry['design_source']))
+    candidates.sort(key=lambda x: (x[0]['template_id'] != target, not x[1][0], not x[1][1],
+                                  -x[1][2], x[3], x[0]['template_id'], x[0]['source_slide']))
+    seen, result = set(), []
+    for row, _, source, _ in candidates:
+        key = source, row['source_slide']
+        if key not in seen:
+            seen.add(key)
+            result.append(row)
+    return result
+
+
+def component_matches(request, entries, target):
+    from import_objects import inheritance_signature
+
+    if target not in entries:
+        raise ValueError('Component placement requires a registered target template')
+    loaded = entries[target]['loaded']
+    package, refs = w.entries(loaded['source']), w.refs(loaded['source'])
+    dest = request.get('destination_slide')
+    if type(dest) is not int or not 1 <= dest <= len(refs):
+        raise ValueError('destination_slide must identify a target page')
+    shape, count = request.get('content_shape'), request.get('item_count')
+    if not isinstance(shape, str) or shape not in atlas.CONTENT_SHAPES or type(count) is not int or count < 1:
+        raise ValueError('Specify a supported content_shape and positive item_count')
+    roles = request.get('slot_roles', [])
+    if not isinstance(roles, list) or any(not isinstance(r, str) or r not in reg.ROLES for r in roles):
+        raise ValueError('Unknown editable slot role')
+    dest_ref = refs[dest - 1]
+    ids = request.get('protect_shape_ids', [])
+    region, protected = placement_region(package, dest_ref, request.get('region_pt'), ids)
+    candidates, excluded = [], []
+    for ident, entry in sorted(entries.items(), key=lambda kv: (kv[0] != target, kv[0])):
+        donor = entry['loaded']
+        records = reg.search_records(donor, '', shape, count, None)
+        if not records:
+            continue
+        donor_data, donor_refs = (package, refs) if ident == target else (w.entries(donor['source']), w.refs(donor['source']))
+        for record in records:
+            page = record['source_slide']
+            if ident == target and page == dest:
+                continue
+            srcpart = donor_refs[page - 1].part_name
+            slots = [s for s in record['slots'] if not s['static']]
+            available = [s['role'] for s in slots]
+            try:
+                if any(roles.count(role) > available.count(role) for role in set(roles)):
+                    raise ValueError('missing_editable_slot_roles')
+                box = place_component(record, region, protected)
+                if ident == target:
+                    if inheritance_signature(package, dest_ref.part_name) != inheritance_signature(donor_data, srcpart):
+                        raise ValueError('incompatible_theme_inheritance')
+                else:
+                    check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
+                    physical_number(srcpart)
+                    physical_number(dest_ref.part_name)
+                    root = w.xml(donor_data[srcpart])
+                    node = w.target_object(root, record, page)
+                    names = node.xpath('./*/p:cNvPr/@name', namespaces=w.NS)
+                    if len(names) != 1 or len(root.xpath('//p:cNvPr[@name=$name]', namespaces=w.NS, name=names[0])) != 1:
+                        raise ValueError('donor_shape_name_not_unique')
+                    if any(s['kind'] != 'text' or s['shape_id'] != record['shape_id'] for s in slots):
+                        raise ValueError('registered_cross_template_import_supports_top_level_text_slots_only')
+            except (ValueError, KeyError) as exc:
+                excluded.append({'template_id': ident, 'component_id': record['component_id'],
+                                 'source_slide': page, 'name': record['name'], 'reason': str(exc),
+                                 'source_page_preview': source_preview(donor, page),
+                                 'alternative': 'review_source_page_or_use_same_template'})
+                continue
+            position = {k: box[k] for k in ('x', 'y')}
+            crop = record['preview'].replace('\\', '/') if record['preview'] else None
+            hint = (dict(component_id=record['component_id'], position_emu=position) if ident == target else
+                    dict(from_pptx=str(donor['source']), source_sha256=ident, source_slide=page,
+                         shape_id=record['shape_id'], destination_slide=dest, position_emu=position,
+                         protect_shape_ids=ids, purpose=request['purpose'],
+                         registered_component=dict(library=str(donor['entry'].parent.parent),
+                                                   component_id=record['component_id'],
+                                                   revision=donor['revision'],
+                                                   registry_sha256=donor['registry_sha256'])))
+            candidates.append(dict(template_id=ident, template_name=entry['name'],
+                                   component_id=record['component_id'], name=record['name'], source_slide=page,
+                                   scope='same_template' if ident == target else 'compatible_import',
+                                   preview=str(reg.cache_file(donor['root'], crop)) if crop in donor['manifest']['files'] else None,
+                                   source_page_preview=source_preview(donor, page),
+                                   editable_slots=[{k: s[k] for k in ('slot_id', 'role', 'name', 'source_visual_units') if k in s}
+                                                   for s in slots],
+                                   parameter_schema=record['parameters'], plan_hint=hint,
+                                   registry_revision=donor['revision'], registry_sha256=donor['registry_sha256'],
+                                   **{k: record[k] for k in ('use_when', 'avoid_when') if k in record}))
+    return candidates[:3], excluded
+
+
+def discover(request, library=None):
+    if not isinstance(request, dict) or any(not isinstance(request.get(k), str) or not request[k].strip()
+                                            for k in ('purpose', 'material_source')):
+        raise ValueError('Discovery needs purpose and material_source')
+    target = request.get('target_template_id')
+    if target is not None and (not isinstance(target, str) or not reg.HASH.fullmatch(target)):
+        raise ValueError('Invalid target_template_id')
+    if 'pages' in request and 'page' in request:
+        raise ValueError('Use page for a single need or pages for an outline')
+    messages = request.get('pages', [request.get('page', {'kind': 'points', 'page_use': request['purpose']})])
+    if not isinstance(messages, list) or not messages or any(not isinstance(m, dict) or m.get('kind') not in KINDS for m in messages):
+        raise ValueError('Each discovery page must use a supported kind')
+    entries, warnings = local_entries(library)
+    components, excluded = component_matches(request, entries, target) if 'destination_slide' in request else ([], [])
+    shortlists, coverage = [], {}
+    for number, message in enumerate(messages, 1):
+        matches = page_matches(message, entries, target)
+        shortlists.append({'message_id': message.get('id', number), 'pages': matches[:3]})
+        for row in matches:
+            family = row['family']
+            if row['page_use_match'] or row['composition_match']:
+                coverage.setdefault(family, set()).add(number)
+    families = [dict(family=k, matched_messages=sorted(v)) for k, v in
+                sorted(coverage.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+    return {'pages': shortlists[0]['pages'] if len(messages) == 1 else [],
+            'page_shortlists': shortlists, 'template_families': families[:3],
+            'components': components, 'excluded': excluded, 'warnings': warnings,
+            'material_source': request['material_source'], 'automatic_selection': False}

@@ -8,6 +8,33 @@ import typography as t
 
 
 class TypographyTests(unittest.TestCase):
+    def scaled_shape(self):
+        return t.w.xml(f'''<p:sp xmlns:p="{t.w.P}" xmlns:a="{t.w.A}"><p:txBody>
+        <a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="3000" b="1"><a:ea typeface="A"/></a:rPr><a:t>重点</a:t></a:r>
+        <a:r><a:rPr sz="2400"><a:ea typeface="B"/></a:rPr><a:t>正文</a:t></a:r></a:p></p:txBody></p:sp>'''.encode())
+
+    def test_proportional_scale_preserves_font_pairing(self):
+        shape = self.scaled_shape()
+        t.style_shape(shape, {'scale': .9, 'role': 'body'})
+        runs = shape.xpath('./p:txBody/a:p/a:r/a:rPr', namespaces=t.w.NS)
+        self.assertEqual([r.get('sz') for r in runs], ['2700', '2160'])
+        self.assertEqual([r.find(f'{{{t.w.A}}}ea').get('typeface') for r in runs], ['A', 'B'])
+        self.assertEqual(runs[0].get('b'), '1')
+        self.assertTrue(shape.xpath('./p:txBody/a:bodyPr/a:noAutofit', namespaces=t.w.NS))
+
+    def test_tiny_text_and_large_scale_are_rejected(self):
+        for rule in ({'scale': .5, 'role': 'body'}, {'scale': .85, 'role': 'title'},
+                     {'scale': .9, 'role': 'body', 'minimum_size_pt': 10},
+                     {'scale': .9}, {'scale': .9, 'role': 'body', 'size': 20}):
+            with self.subTest(rule=rule), self.assertRaises(ValueError):
+                t.style_shape(self.scaled_shape(), rule)
+
+    def test_unresolved_size_is_not_guessed_for_scaling(self):
+        shape = self.scaled_shape()
+        shape.xpath('./p:txBody/a:p/a:r/a:rPr', namespaces=t.w.NS)[1].attrib.pop('sz')
+        with self.assertRaises(ValueError):
+            t.style_shape(shape, {'scale': .9, 'role': 'body'})
+
     def test_font_only_preserves_semantic_attributes(self):
         prop = t.w.xml(f'<a:rPr xmlns:a="{t.w.A}" b="1" i="1" baseline="30000" spc="50"><a:latin typeface="Missing"/><a:extLst/></a:rPr>'.encode())
         t.format_properties(prop, {'font': '微软雅黑'})

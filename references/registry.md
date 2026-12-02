@@ -18,6 +18,8 @@ python scripts/registry.py ingest sources/template.pptx --previews validation/te
 
 已有 components.v1 清单可用 `--catalog analysis/components-labeled.json` 重新入库，和 `--annotations` 二选一；只沿用其中的人工/模型语义标注，原生槽位仍从模板重新核实。标为已审阅的注册需要有效的哈希绑定页面预览；无标注可先建立库存，但不会自动推荐未理解的对象。
 
+逐页版式语义可同时用 `--page-labels analysis/page-labels.json` 入库。它与同次 `--previews` 的源文件、报告及页面图片哈希绑定。使用 `registry.py list` 找到注册返回的 `analysis` 和 `page_catalog`，把它们传给推荐或 storyboard；目录引用的是缓存原稿和预览。页级版式标注用于选完整原页，组件标注用于借原生对象。
+
 原文件移动后直接使用入库返回的 template_id；后续填充从缓存原稿执行，不依赖原文件路径。缓存只在本机，不能把用户模板、截图或标注提交到 GitHub。
 
 ## 槽位标注与真实变体
@@ -63,6 +65,81 @@ python scripts/registry.py schema TEMPLATE_ID s02_sh2 --variant compact
 无 template_id 的 list 列出模板；有 template_id 时列出完整组件库存和审阅状态。search 仅返回已审阅且可复用的组件，支持名称/描述/标签关键词、内容类型和条目数。给出 destination-slide 时还检查不同页面之间的主题继承兼容性。仍由模型看原页和目的页作最终决定，不能把关键词命中当成视觉语义理解。
 
 schema 返回 registry_sha256、实际组件 ID、全部槽位描述及 parameters（JSON Schema 2020-12）。普通文字槽为字符串，段落数保持；富文本槽为 `{ "node_texts": ["普通", "强调", ""] }`，片段数量固定。图片槽为 `{ "path": "../sources/new-photo.png", "crop_center": [0.5, 0.5] }`。不支持安全换图的图片必须明确保留为静态，或换组件；不会假称其可编辑。
+
+## 按内容检索整页和组件
+
+用 `python scripts/registry.py discover analysis/request.json` 查询已审阅的本地原页。输入需要 `purpose` 和 `material_source`，可指定 `target_template_id` 优先查当前稿。
+
+```json
+{
+  "purpose": "用实测曲线支撑结论",
+  "material_source": "项目报告第 4 节",
+  "page": {
+    "kind": "image-text",
+    "page_use": "趋势解读",
+    "composition_pattern": "hero-explanation",
+    "images": 1,
+    "title": "加载后残余位移降低",
+    "points": ["给出测量口径", "解释主曲线"]
+  }
+}
+```
+
+没有指定底稿时，可用 `pages` 数组提供多个内容需求。输出按需求列原页候选，`template_families` 给出各家族覆盖的页需求序号。图片、原生表格、图表分别用现有 recommend 的 `kind` 和 `images` 表达。同一份原稿的供体副本可通过库根目录 `template-labels.json` 关联，用完整模板哈希作为键，值可包含 `name`、`family`、`design_source` 和 `purpose`。新入库模板没有该文件记录时仍能按原文件名和已审阅的用途检索。
+
+补局部时，另外提供下文的 `destination_slide`、`content_shape`、`item_count`、`slot_roles`、`region_pt` 和 `protect_shape_ids`。在候选中先看同稿组件，再看兼容来源。`excluded` 说明限制及可回看的原页。每个候选包含源模板、注册修订、可编辑 schema 和预览。发现不同主题、画幅、嵌入字体或复杂依赖时，优先看原稿整页或找同稿替代组件。
+
+### 接入 storyboard 与跨模板试填
+
+已入库主稿的 `storyboard.py draft` 会读对应的页目录。传 `--discover-library` 还会列库内其他原页。`--library PATH` 可指定项目本地库。整页候选仍需按实际预览确认。
+
+在已审阅的 storyboard 页内，可为 `component_bindings` 填写以下对象。组件尺寸、保护对象和同页其他借件都会复核。编译产物与 storyboard 及其引用的注册修订绑定。
+
+```json
+{
+  "component_id": "s10_sh142",
+  "registry_revision": "<候选返回的 registry_revision>",
+  "registry_sha256": "<候选返回的 registry_sha256>",
+  "purpose": "补充主图统计口径",
+  "material_source": "已核表格",
+  "region_pt": [730, 350, 200, 84],
+  "protect_shape_ids": ["18", "35"],
+  "props": {
+    "text_115": {"node_texts": ["累计", "测试时长"]},
+    "text_140": {"node_texts": ["12", ".", "5", "小时"]}
+  }
+}
+```
+
+照片类组件的素材需来自 storyboard 中已审阅的图片，路径相对 storyboard。科研证据图走原页的证据图绑定，可用 `contain` 保留坐标、图例和单位。修改注册修订后重新取 schema、复看候选再编译。
+
+跨模板候选的 `plan_hint` 可用于 [对象导入](object-import.md)。加上按 schema 填的 `props`，在底稿完成整页编辑后，用实际输出页号和该文件哈希生成导入计划。当前注册式跨模板填充支持单层文字槽，复杂原生组合继续走同稿或完整源页。
+
+## 按页面缺口筛原生组件
+
+看过目标原页后，写一项确实需要补充的内容。例子是给原页底部空白放一条总结，保护已经使用的图片和文字：
+
+```json
+{
+  "source_sha256": "原模板 SHA256",
+  "destination_slide": 2,
+  "purpose": "串起科研问题和试验方案",
+  "material_source": "项目资料的研究问题和试验任务",
+  "content_shape": "result",
+  "item_count": 1,
+  "slot_roles": ["body"],
+  "region_pt": [30, 451, 901, 37],
+  "protect_shape_ids": ["7", "11", "23"]
+}
+```
+
+```text
+python scripts/registry.py suggest TEMPLATE_ID analysis/component-request.json
+```
+
+筛选已审阅的同稿组件，核对用途类型、条目数、可编辑槽位、原生大小、主题继承，以及区域左上角的放置位置是否碰到所列保护对象。组件太大、槽位不合适或有冲突时给出排除原因。从输出的来源页和裁图确认适用性。合适的候选可把 `registry_plan_hint` 放进 bindings，再按其 schema 填写 `props`。原有文字量只提供容量线索，实际字量和组件间遮挡仍用最终渲染检查。
+
+目的页没有合适留白时，试另一处真实留白、同稿窄变体或更合适的整页。跨模板有明确表达需要时，单独用 [对象导入](object-import.md) 核对主题和画幅，成稿里查看效果。
 
 ## 生成与执行计划
 

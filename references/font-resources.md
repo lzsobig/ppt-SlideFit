@@ -4,6 +4,8 @@
 
 在当前任务中使用用户明确指定的字体资源目录。例如：
 
+本机安装目录若存在 `local-font-resources.json`，先读取其中的 `resource_roots` 作为用户配置，再结合本次任务指定目录使用。该文件属于本机配置，不随仓库分发或上传；更新 skill 时保留它。
+
 ```text
 %USERPROFILE%\Desktop\字体资源库
 ```

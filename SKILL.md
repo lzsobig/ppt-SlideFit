@@ -1,18 +1,40 @@
 ---
-name: ppt-template-workbench
-description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字框、图片框及装饰，替换为用户材料。适用于套模板、保持格式换文字换图片、栏目定位与排版修复、从指定模板库选版式，以及按需参考样图制作首页艺术字并回填；不默认重新设计或预设色调。
+name: ppt-slidefit
+description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字框、图片框、图表、表格及装饰，替换为用户材料。适用于套模板、保持格式换文字换图片、栏目定位与排版修复、从指定模板库选版式、科研证据汇报与项目路演 profile，以及按需参考样图制作首页艺术字并回填；不默认重新设计或预设色调。
 ---
 
 # ppt-SlideFit
 
 把已有模板当作可复用的原生 PowerPoint 对象库。默认保留母版、主题、字体、字号、配色、几何位置、段落格式、图片框效果、原有动画和切换。用户的模板优先于个人默认色调或其他设计 skill。内容需来自材料，模板中的旧数据、单位、姓名、页码和图注都不能自动当作事实沿用。
 
+用户明确说某份 PPTX 可以直接套用时，以该文件的原生页面为版式库，记录输出页所用的原页，优先在原来的可编辑标题、文字区、图框和装饰上替换内容。优先用给定模板的完整图文结构承载内容，再调整有具体需要的局部。
+
 ## 开始
 
-所有脚本路径相对本 skill，运行时解析为绝对路径。先运行 `python scripts/workbench.py doctor`；核心需要 Python 3.10+、lxml、Pillow，Windows 实际渲染需要 PowerPoint 与 pywin32。缺失时可运行 `python -m pip install -r scripts/requirements-core.txt`，不默认装 TeX、Graphviz 或 LibreOffice。
+所有脚本路径相对本 skill，运行时解析为绝对路径。先运行 `python scripts/workbench.py doctor`；核心需要 Python 3.10+、lxml、Pillow，Windows 实际渲染需要 PowerPoint 与 pywin32。缺失时可运行 `python -m pip install -r scripts/requirements-core.txt`，不默认装 TeX、Graphviz 或 LibreOffice。`doctor` 的 `skill_install` 必须为 `ok: true`；从源码更新后运行 `powershell -ExecutionPolicy Bypass -File scripts/install_skill.ps1 -Destination <Codex skills 目录>`，避免只同步部分文件。
+
+如果用户问正在用的是不是最新版，从源码运行 `python scripts/workbench.py doctor --against-install <实际加载的技能目录>`。安装清单通过只代表该副本与自己的清单一致。检查宿主实际加载路径，和源码比对后再答。
+
+## 先选工作 profile
+
+- 普通套模板、换文字和图片：`general`，沿用下面的默认流程。
+- 论文、组会、答辩和科研进展：`research`。先读 [设计承诺与对象蓝图](references/design-brief.md) 和 [科研模板模式](references/scientific-template.md)。
+- 创赛、融资、项目答辩和合作路演：`roadshow`。先读 [设计承诺与对象蓝图](references/design-brief.md) 和 [项目路演](references/roadshow.md)。
+- 职规赛、个人成长与职业发展答辩：用 [职业发展答辩](references/career-defense.md) 组织内容，技术项目作为个人能力的证据。单页精修沿用 `general` 的局部工作流。
+
+科研和路演任务在内容匹配前运行：
+
+```text
+python scripts/profile.py analysis/content-brief.json --evidence analysis/evidence-manifest.json --design analysis/design-brief.json -o analysis/profile-audit.json
+```
+
+有 errors 时先修正。科研页面必须有可辩护的行动标题、SO WHAT、证据 ID、版式家族/变体、预期对象和设计承诺；路演还必须有 SCR 叙事。模板仍然优先，不因 profile 自动重做配色或字体。
+科研整稿在选页排版前，先按 [科研模板模式](references/scientific-template.md) 顺讲一遍每页的问题、回答、主证据与转场。裁切的证据图在实际放映画面大小下检查图边、图例和坐标轴。交付前执行 [科研成稿绑定验收](references/verification.md#科研成稿绑定验收)，让内容、图表观察、渲染与所交付的文件对应。
+
+用户说“按我现在改的版本继续”时，先根据可用文件、修改时间和用户所述手改内容找到实际底稿，记录路径及哈希。找到多个疑似版本时核对他们提到的手改痕迹。老师建议或参考 PPT 提供背景，实际动哪些页由用户当前批准范围决定。增删页后记录原页号与成稿页号的对应。
 
 1. 在任务目录创建独立项目，使用 `sources/`、`analysis/`、`exports/`、`validation/`。把用户输入复制到 sources，保留原件，不移动文件。项目产物不要写进 skill 目录。
-2. 读懂用户材料；提取要保留的结论、数字、单位、图片和引用。输入可为文本、Markdown、Word、PDF 和图片。按格式使用可用的读取工具，保密材料不传第三方网站。
+2. 读懂用户材料；提取要保留的结论、数字、单位、图片和引用。输入可为文本、Markdown、Word、PDF 和图片。论文 PDF 的原图先按 [PDF 配图](references/pdf-assets.md) 查看原页、核对图号和裁取完整证据，接入现有素材和证据清单。保密材料不传第三方网站。
 3. 先检查是否已有与本次模板完整 SHA256 匹配的本地注册记录；命中且哈希校验通过时复用缓存分析和原稿预览，不重复解析。用户指定已入库模板时，可直接使用只读缓存原稿，并在任务中记录 template_id。没有匹配缓存时，对提供的 PPTX 执行分析并渲染原稿：
 
 ```text
@@ -20,22 +42,29 @@ python scripts/workbench.py analyze sources/template.pptx -o analysis/library.js
 python scripts/render_powerpoint.py sources/template.pptx -o validation/original
 ```
 
-4. 查看原稿缩略图及候选页，结合 library 的对象、文字片段、段落、图片、表格和图表结构，将材料匹配到合适模板页。材料较多或需要挑版式时，按 [内容与版式匹配](references/content-matching.md) 整理带来源的内容单元，并用 `scripts/recommend.py` 生成候选页与容量提示；模型再结合预览判断。少量明确的替换不必走推荐流程，不能仅靠关键词或文本长度选页。
-   原页确需补充局部组件时，按 [同稿组件复用](references/components.md) 建立带预览的对象清单，看原页后标注用途，再按内容类型、条目数和原文字密度检索。优先同一份 PPT 的已有组合，不把结构识别当成自动语义理解，不为组件重做原页面。
-   需要重复使用模板或可靠填充组件时，按 [模板入库与参数注册表](references/registry.md) 缓存完整模板、预览和标注，查询组件 schema 并校验参数后生成原生填充计划。普通文字、富文本和图片槽不能混用；旧材料不能默认作为静态内容保留。
+4. 查看原稿缩略图及候选页，结合 library 的对象、文字片段、段落、图片、表格和图表结构，将材料匹配到合适模板页。材料较多或需要挑版式时，按 [内容与版式匹配](references/content-matching.md) 整理带来源的内容单元，并用 `scripts/recommend.py` 生成候选页与容量提示。如模板已按哈希入库，优先使用注册返回的 `analysis` 与 `page_catalog`，将后者传入 `--page-catalog` 参与排序，再结合预览决定。少量明确的替换不必走推荐流程。
+   制作多页整稿时，按 [逐页规划与主动配图](references/page-planning.md) 先确定全稿叙事、每页结论、表达方式与图片用途。使用 `media_assets.py` 提取材料图片并看联系表和原图，按真实需要自主选原图、搜索补图或生成非事实插图；不等用户逐页指定，也不强制每页有图。用 `storyboard.py draft/check/compile` 将审核后的整页选择、标题槽和图文绑定接入现有执行器。模板旧照片、图表和表格必须显式更新或说明保留原因；未完成配图不当作完成稿。
+   已入库模板的 storyboard 自动读取原页用途。未指定底稿或有缺口时，用 [本地库检索](references/registry.md#按内容检索整页和组件) 按听众问题、证据和内容关系查找。按整份提纲检索时，先选能覆盖主线的模板家族。
+   原页确需补局部组件时，先量出安全区域并列出要保护的主图、标题和页脚。按用途和真实容量选件，选中后在 storyboard 填写组件参数与材料来源。跨稿局部只调用通过兼容检查且适合当前视觉的对象。见 [组件用途与边界](references/components.md)。
 5. 编写 `analysis/fill-plan.json`，按 [填充接口](references/fill-plan.md) 设置来源哈希、页面顺序和替换内容。记录每页用途及选用理由，材料充分时直接制作，无需强制访谈或逐步确认。
-   对多栏、阶段、卡片或组合页，按 [对象定位与版式关系](references/layout.md) 看原图确认区域、容器与内容对象的一一对应，保存哈希绑定的区域标注与填充后绑定。不能只按对象遍历顺序分配文字；无法确认的对象保留为库存。
+   对多栏、阶段、卡片或组合页，按 [对象定位与版式关系](references/layout.md) 看原图确认区域、容器与内容对象的一一对应，保存哈希绑定的区域标注与填充后绑定。先用 `layout.py analyze --focus top` 找区域/容器，再用 `--focus all` 或 `--ids` 核对组内槽位；不能只按对象遍历顺序分配文字，无法确认的对象保留为库存。
 6. 执行填充，然后实际渲染并检查：
 
 ```text
 python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json -o exports/filled.pptx
 python scripts/render_powerpoint.py exports/filled.pptx -o validation/filled
 python scripts/workbench.py validate exports/filled.pptx -o validation/package.json
+python scripts/workbench.py readback exports/filled.pptx --template sources/template.pptx --plan analysis/fill-plan.json -o validation/readback.json
 ```
 
-输出必须用新路径。修订时写版本文件名，并使用新的预览目录，避免混入旧截图。
+输出必须用新路径。局部修订用 `--slides` 或 `--from-plan` 只渲染相关页，配 `--compare-dir` 看调整前后。用 `audit-deck` 找跨页对齐、字号层级和低密度构图问题，再按 [检查规范](references/verification.md) 全量渲染验收。
+现有原生页要同时改文案、摆图、移动结论框时，可用 [局部原生试排](references/verification.md#局部原生试排) 的 `reflow.py` 记录一份可重跑计划。先理清这页回答什么、主证据和前后转场，再填框。试排只渲染计划中的页。
 
-填充后检查文字是否落在正确槽位、标题是否堆叠、居中/换行是否实际生效及内容疏密。已有审核区域标注时运行 `layout.py plan/check/apply` 受控修复并重新渲染，最多两轮；无标注时只诊断，不擅自定位。布局修复不需要重设字体，不缩字、不扩大框。余下问题明确报告，不能把原对象样式保持或脚本执行成功当作版式通过。
+同一大稿反复修改，可用 `workbench.py workspace init/revise/publish` 追踪同一基稿的多轮修订。只有需要减小文件或受上传限额约束时才调用 `gc` 或 `export`，命令和边界见 [工作区与交付](references/workspace-delivery.md)。
+
+给回读传入重复的 `--stale-term`，扫描本次必须清除的旧项目名、数据表述和单位。逐页看 PowerPoint 渲染，检查文字槽位、标题换行、重叠、科研图可读性及内容疏密。发现问题先改文案、换框或换页并重渲染。已有审核区域标注时可用 `layout.py plan/check/apply` 定点调整。用户允许时按 [构图与视觉验收](references/composition-and-review.md) 适度调整字号和框。最多修两轮，再复验最终整稿并报告剩余问题。
+
+按 [构图与视觉验收](references/composition-and-review.md) 执行最终逐页验收。用 PowerPoint 实测坐标定位遮挡及页眉页脚压线。局部调整拿不准时，比较保留原字号、局部改框与适度调字号的实测结果。合并同一论点被拆开的低密度页。连续三页及以上正文使用实质相同构图，或正文过稀、过满，判为不通过。对左右分半的双图正文页逐页检查是否确有对照价值及足够信息。
 
 ## 怎样套模板
 
@@ -46,11 +75,12 @@ python scripts/workbench.py validate exports/filled.pptx -o validation/package.j
 - 字体优先保持原模板的实际风格、字重与强调层次。替换前与填充后均按 [字体资源](references/font-resources.md) 运行字体预检，核对完整字体安装、新字符覆盖及嵌入子集；不能用“原稿能显示”或“字体名称一致”代替检查。只有嵌入子集而缺少完整字体时，先补装原字体；确实不可获取，再显式替换指定家族并实际渲染。未解决的主题继承、缺字和逐字回退不能宣称字体验收通过。当前用户字体库及安装流程见该文档，不因缺字体直接把整套模板换成通用字体。
 - 替换后检查同句字体与居中。按新内容对应原有正文和强调片段，保留有意的字体组合，消除无意混杂、缺字回退及错位。确需修正时按 [字体与对齐](references/typography.md) 使用 `scripts/typography.py` 定点处理；不要默认对整页或全稿套用一种角色字体表，也不固定宋体、黑体或行楷组合。选择以模板协调、内容适合和实际好看为准。
 - 用户要求首页艺术字、参考图换字或丝绸/金属等材质时，按 [首页艺术字](references/cover-art.md) 选择字形、排布与材质，生成并核对独立透明素材，再用 `scripts/cover_art.py` 显式回填原标题区域。继续保留原模板背景、副标题和装饰；艺术字图片的可移动性不等于逐字可编辑，不默认把普通标题/正文图片化，也不预设颜色。生成工具按环境可用性调用，不默认安装模型。
-- 文字放不下：精简冗余但保留事实 → 换更合适的原页/框 → 复制页面拆分。默认不缩字、不扩大框、不挪装饰；必须改版才说明并询问。
-- 图片换内容、保留原框和效果；默认裁剪填充，可调整裁剪焦点，检查人物和关键主体。图片替换不能污染其他复用页上的同源图片。
+- 文字放不下：先精简冗余但保留事实；用户允许时可在保持整体构图和可读性的前提下适度调整字号与框大小，再考虑换原页或拆页。不为了塞下内容连续缩字，不堆密集小字，不默认挪动背景装饰。
+- 图片换内容、保留原框和效果。普通图片和带图片填充的原生矩形都可直接替换。照片可用裁剪填充与焦点；科研证据图用 `fit: contain` 保住图例和坐标，按图的阅读尺寸选择矩形框或换页。图片替换不能污染其他复用页上的同源图片。
 - 装饰不必强行全部使用。跨模板优先选风格相近的完整页，检查画幅、字体、主题、线条和圆角；不要将不同主题直接混成一页。
 - 确需跨模板借文字框、装饰、图片或组合对象时，使用 [对象导入](references/object-import.md) 的 pptx-automizer 暂存适配器。它只把兼容对象补进原稿，原有对象、动画和备注不通过该后端重建。主题继承不兼容、占位符和带动画的来源对象不自动导入，改用完整页复用。
 - 普通表格和受支持的原生图表可更新数据；不改行列结构。SmartArt、复杂组合图表、链接图片、特殊效果和空文字框的限制见填充接口；不要静默栅格化或擅自重画。
+- 标题、正文、关键数字、原生图表、表格、公式、标签、来源和页脚必须保持可编辑。论文原图、真实截图、照片和复杂非文字视觉可以是独立图片；不把整页图片当作正式内容页。
 - 不额外加载一整套从零设计/科研流程。公式密集时可使用已有科学工具准备公式，尽量匹配模板；需要新增公式对象时单独验证，不承诺图片公式可编辑。
 - 论文、组会、科研与答辩材料使用 [科研模板模式](references/scientific-template.md) 的证据、图表、引用和公式检查；仍以用户模板和原页面为核心，不强制 Nature 风格或更换字体体系。
 
@@ -58,7 +88,13 @@ python scripts/workbench.py validate exports/filled.pptx -o validation/package.j
 
 按 [检查规范](references/verification.md) 对比原稿与新稿。结构校验通过、样式指纹通过、PowerPoint 能打开、人工或模型视觉检查通过是不同结论。
 
+只改指定页时，用 `page_design.py verify-revision` 对照这份底稿和交付版，检查保留页和最新点名的文案是否在交付文件中。预览、报告及讲稿必须指向同一版成稿，给用户一个清楚的当前 PPTX 链接，并注明是否需要在 PowerPoint/WPS 切换到新文件。操作见 [检查规范](references/verification.md)。
+
 至少检查文字完整性、数字单位、残留旧内容、溢出、图片裁剪、图表数据和样式漂移。查看实际 PNG；不能只看脚本成功或 JSON 报告。静态导出不等于动画播放测试。
+
+整稿还按 [构图、模板页语义与视觉验收](references/composition-and-review.md) 维护看图确认的页面用途和构图标签，用 page_design.py catalog 接入候选页；最终对照逐页主判断、图文关系、整体模板特征和投影可读性填写绑定渲染的观察报告，再用 page_design.py review 汇总。观察由模型看图完成，脚本不冒充视觉理解。
+
+科研和路演还要对照 `profile-audit.json`、`expected_objects` 和 `design_commitments`：缺证据、缺对象、标题不可辩护、SO WHAT 越界、整页图片化或视觉构图被降级时，不按通过处理。
 
 最终提供可编辑 PPTX 链接、预览链接及简短调整/限制说明。未做的视觉或播放检查必须明确写出。现有工具无法安全编辑时，保留原件，指出具体对象并请求必要的内容或选择，不换成整页图片交差。
 
@@ -67,3 +103,5 @@ python scripts/workbench.py validate exports/filled.pptx -o validation/package.j
 MIT 许可的 slide-master 克隆/分析/表格/图表引擎固定在 `references/upstream.json` 所列提交，许可证保存在 `scripts/vendor/LICENSE.slide-master.txt`。本地适配保留原有备注和切换，不使用上游的强制确认或默认淡入流程。新增 pptx-automizer 0.9.4 可选对象后端，版本与依赖由 package-lock.json 固定。
 
 借鉴 SlideAgent 的“页面结构理解 → 材料内容映射 → 执行后验证”思路，未复制其代码或安装其数据库/模型服务。来源与整合边界记录在 `references/fusion-sources.json`。其余脚本为本 skill 的实现；未复制 Anthropic 专有代码。
+
+科研与路演 profile 参考 ScholarFlow 的原图与证据追溯、PPT-ING 的设计承诺和对象蓝图、CyberPPT 的 SCR 与 SO WHAT、frontend-slides 的讲述/阅读密度、归藏的网格与演讲节拍，以及 ppt-master 的原生对象边界。只吸收规则，不引入外部运行时、模板包或逐页确认流程。

@@ -1,0 +1,91 @@
+# 逐页规划与主动配图
+
+用于整套科研汇报、路演或多页材料填充。用户已给目标与材料时，模型自主完成规划、选图和复核，不逐页询问。明确的一两处替换无需创建额外规划文件。
+
+本流程吸收 ppt-master 的页面 roster、逐图来源选择、资源准备先于执行的思路，适配 SlideFit 的原模板对象：不转 SVG、不重新生成母版。用户允许时可按 [构图与视觉验收](composition-and-review.md) 适度调整大小，保持整体构图，不为塞材料制造小字。
+
+## 从材料到每页的论证
+
+先读材料再写 `content-brief.json`，每个 message 是一个计划输出页：要回答什么问题、支持哪条结论、证据在哪里、承接前后哪一页。长段落先按论证拆成独立 message，不按 Word 一段一页。方法、结果、机制、边界各司其职；研究计划不伪装成结果。
+
+模型先列完整页面顺序，再比较原模板预览，选完整原页。按比较、步骤、主证据加解释等实际关系选版式；原生图表、流程对象和照片是不同表达方式，不强制每页配图片。原模板满足不了时先换原页、复用同稿组件或拆页；不要为造视觉变化换整套设计。
+
+## 材料图片库存
+
+```text
+python scripts/media_assets.py sources/report.docx sources/example.pptx sources/photo.jpg -o analysis/media/assets.json --atlas
+```
+
+支持 DOCX/PPTX 中实际引用的普通嵌入位图及单独 PNG/JPEG/WEBP，按图片 SHA256 去重，保留全部出现位置。PPT 按演示顺序记录页和 shape_id；Word 记录段落序号及附近文字，不虚构页码。没有视觉审阅的图片默认 `reviewed: false`。矢量图、链接图等未提取对象会报告限制。
+
+`--atlas` 输出分页联系表及 `previews/atlas.json` 标签映射。先看联系表筛选，再看候选原图和上下文；不能用附近文字、文件名或尺寸推断图的科学含义。联系表不是科研图清晰度验收。
+
+看图后在资产条目记录：
+
+```json
+{
+  "reviewed": true,
+  "usage": "evidence",
+  "description": "用户材料中的试件及探头实物照片",
+  "tags": ["试件", "探头", "实验装置"]
+}
+```
+
+`usage` 可为 evidence / illustration / identity / decoration。原材料图片不是天然证据，背景、Logo、截图、照片、曲线图必须区分。图片内部已有图注、坐标轴、比例尺、公式或图例时，先保留完整原图。
+
+## 自主补图
+
+逐图决定来源，不按整稿风格一刀切：
+
+1. 用户材料中有真实照片、论文图、项目截图时，优先原图。
+2. 需要真实地点、产品、设备或人物，但材料没有时，使用当前可用搜索工具寻找可核实的原图，记录来源页面、作者与使用条件。查看候选后选图，不默认第一条结果；不要把“相似设备”当成用户真实装置。
+3. 只用于非事实概念、氛围或艺术字时，可用当前可用生图工具自主生成；禁止冒充实验、论文图、测量结果和真实身份。不得因缺 API key 默认取消必要图片；先尝试已有工具，仍缺时保留未完成请求。
+4. 没有配图必要时保留原生文字、流程、图表，不补无关风景或装饰填满留白。
+
+新取得的图片先保存到任务 sources，再和原材料一起重新 extract，保留新旧清单版本。将对应条目的 `source_kind` 明确标为 `web` 或 `generated`，不能因为本地已有文件就写成用户原图。web 记录 `source_url`、`license`（已核实的使用条件）；generated 记录提示词、工具和参考来源；不在清单中存密钥。脚本不负责联网或生图，不新增模型服务依赖。
+
+## 从草稿到原生填充
+
+```text
+python scripts/storyboard.py draft analysis/library.json analysis/content-brief.json analysis/media/assets.json --evidence analysis/evidence-manifest.json --design analysis/design-brief.json -o analysis/storyboard.json
+```
+
+general 可省略 evidence/design。research/roadshow 在编译前仍会执行原 profile 校验；资产、证据、设计或材料改动后重新生成草稿或显式更新绑定并重审，不能只改缓存哈希绕过检查。
+
+草稿含原模板候选页与资产清单引用，不是自动批准的结果。模型看原页及选中图片后填写每页：
+
+```json
+{
+  "message_id": "specimen",
+  "title": "试件与检测方法",
+  "takeaway": "说明检测对象与探头布置",
+  "composition": "左侧方法说明，右侧实物照片",
+  "source_slide": 3,
+  "selection_reason": "原页左右图文结构与本页论证相符",
+  "reviewed": true,
+  "title_shape_id": "6",
+  "text_bindings": [{"shape_id": "6", "node_texts": ["试件与", "检测方法"]}],
+  "retained_images": {"2": "原页品牌 Logo，已确认保留"},
+  "visual": {
+    "mode": "evidence-image",
+    "reason": "实物照片交代试件与装置",
+    "images": [{"asset_id": "img-完整SHA256", "shape_id": "12", "purpose": "真实试件照片", "reviewed": true, "evidence_id": "fig1", "crop_center": [0.5, 0.5]}]
+  }
+}
+```
+
+ID 仅示例，必须取自真实对象。visual.mode 可选 evidence-image / photo-explanation / comparison / process / text-only / native-data。图片模式必须实际选图；无图片时写出表达方式与理由。存在 `acquisition_requests` 时不能编译为已完成稿。
+
+标题槽内实际文字必须等于 brief 标题。富文本用原 node_texts 精确对应，不切碎新句子。每张原图片都必须替换或在 retained_images 中写明保留理由；不能漏换旧项目照片。每个原图表/表格也必须通过 chart_edits/table_edits 更新，或在 retained_data_objects 中按真实 shape_id 说明保留理由；原生数据接口仍用 [填充接口](fill-plan.md)。暂不支持新增原生数据对象或改变表格行列结构。
+
+科研/路演的 evidence 图片需填写本页 evidence_id，且选图 SHA256 与证据 manifest 相同。辅助插图不代替证据。脚本只能核对声明与字节一致，原图是否完整、解释是否成立还要看来源和最终渲染。
+
+```text
+python scripts/storyboard.py check analysis/storyboard.json -o validation/storyboard-audit.json
+python scripts/storyboard.py compile analysis/storyboard.json -o analysis/fill-plan.json
+python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json -o exports/filled.pptx
+```
+
+照片等普通图片沿用原框与裁切规则，crop_center 调整焦点。证据图通过 contain 在矩形框中等比完整显示。图例或子图太小就换原页或图片框。组内图片使用来源子对象 ID。
+
+执行前再次核对 storyboard、brief、证据、图片与填充计划哈希。未绑定文字会出残留检查警告；逐一确认标题、栏目、旧数据及图注，不把警告当通过。最后实际渲染整稿，看图片清晰度、裁切、文字关系和连续页面节奏，最多按原定位流程修两轮。script check 通过不等于视觉通过。

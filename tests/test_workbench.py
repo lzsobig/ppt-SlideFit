@@ -5,8 +5,10 @@ import copy
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import workbench as w
 from workbench import A, NS, P, R, REL, analyze, apply, dump_xml, entries, objects, refs, rels_name, resolve, save_package, sha, validate, write_json, xml
 from assemble import assemble
 from pptx import Presentation
@@ -57,6 +59,17 @@ def run(folder):
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()): raise ValueError('Test output must be a new empty directory')
     template, ids = make_template(folder)
+    retry_output = folder / 'atomic-retry.pptx'
+    replace_attempts = []
+    real_replace = w.os.replace
+    def flaky_replace(source, destination):
+        replace_attempts.append(destination)
+        if len(replace_attempts) == 1:
+            raise PermissionError(13, 'temporary lock', destination)
+        return real_replace(source, destination)
+    with patch.object(w.os, 'replace', side_effect=flaky_replace):
+        w.save_package(retry_output, entries(template))
+    assert len(replace_attempts) >= 2 and retry_output.is_file(), 'Atomic replace did not retry a transient Windows lock'
     replacement = folder / 'replacement.png'; Image.new('RGB', (500, 800), '#3c7fa7').save(replacement)
     library = analyze(template); write_json(folder / 'library.json', library)
     plan = {'source_sha256': sha(template), 'slides': [
@@ -150,7 +163,7 @@ def run(folder):
     custom_pres = xml(entries(custom_out)['ppt/presentation.xml'])
     show_rid = custom_pres.find(f'.//{{{P}}}custShowLst//{{{P}}}sld').get(f'{{{R}}}id')
     assert show_rid == refs(custom_out)[1].rel_id, 'Custom show points to old relationship'
-    result = {'passed': True, 'negative_cases': failures, 'template': str(template), 'filled': str(output), 'assembled': str(merged), 'checks': ['native text styles', 'shared-image isolation', 'independent notes and correct backrefs', 'table/chart data', 'independent unchanged charts/workbooks', 'custom-show reference remapping', 'borrowed text box', 'duplicated slide', 'animation fingerprint', 'original transition', 'master/theme/layout payloads', 'source unchanged', 'cross-template dependencies']}
+    result = {'passed': True, 'negative_cases': failures, 'template': str(template), 'filled': str(output), 'assembled': str(merged), 'checks': ['atomic replace retries transient Windows locks', 'native text styles', 'shared-image isolation', 'independent notes and correct backrefs', 'table/chart data', 'independent unchanged charts/workbooks', 'custom-show reference remapping', 'borrowed text box', 'duplicated slide', 'animation fingerprint', 'original transition', 'master/theme/layout payloads', 'source unchanged', 'cross-template dependencies']}
     write_json(folder / 'test-results.json', result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

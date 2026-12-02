@@ -2,6 +2,7 @@
 """Apply explicit semantic typography without rebuilding the PPTX package."""
 import argparse
 import copy
+import math
 from pathlib import Path
 
 import workbench as w
@@ -37,7 +38,14 @@ def style_shape(shape, rule):
     bodies = shape.xpath('./p:txBody', namespaces=w.NS)
     if len(bodies) != 1:
         raise ValueError('Typography requires a native text shape')
+    if 'box' in rule and set(rule) <= {'slide', 'shape_id', 'box'}:
+        set_box(shape, rule['box'])
+        return
     body = bodies[0]
+    if 'scale' in rule:
+        scale_text(body, rule)
+        # Do not let PowerPoint silently shrink the deliberately scaled text again.
+        rule = dict(rule, fixed_box=True)
     bp = child(body, 'bodyPr', first=True)
     if 'valign' in rule:
         bp.set('anchor', rule['valign'])
@@ -83,17 +91,59 @@ def style_shape(shape, rule):
         format_properties(child(para, 'endParaRPr'), rule)
     # Geometry corrections are opt-in and use the shape's LOCAL group units.
     if 'box' in rule:
-        transforms = shape.xpath('./p:spPr/a:xfrm', namespaces=w.NS)
-        if len(transforms) != 1:
-            raise ValueError('Explicit local transform required for box correction')
-        xf = transforms[0]
-        for tag, keys in [('off', ('x', 'y')), ('ext', ('cx', 'cy'))]:
-            node = xf.find(f'{{{w.A}}}{tag}')
-            if node is None:
-                raise ValueError('Incomplete shape transform')
-            for key in keys:
-                if key in rule['box']:
-                    node.set(key, str(rule['box'][key]))
+        set_box(shape, rule['box'])
+
+
+def set_box(shape, box):
+    transform = shape.find(f'{{{w.P}}}spPr/{{{w.A}}}xfrm')
+    if transform is None:
+        raise ValueError('Explicit local transform required for box correction')
+    for tag, keys in [('off', ('x', 'y')), ('ext', ('cx', 'cy'))]:
+        node = transform.find(f'{{{w.A}}}{tag}')
+        if node is None:
+            raise ValueError('Incomplete shape transform')
+        for key in keys:
+            if key in box:
+                node.set(key, str(box[key]))
+
+
+def scale_text(body, rule):
+    """Scale explicit run sizes proportionally; do not replace rich font pairings."""
+    floors = {'title': 24, 'body': 18, 'caption': 12}
+    factor, role = rule['scale'], rule.get('role')
+    if (type(factor) not in {int, float} or not math.isfinite(factor)
+            or not .85 <= factor <= 1.10 or not isinstance(role, str) or role not in floors
+            or 'size' in rule):
+        raise ValueError('Scaling requires role title/body/caption, factor 0.85–1.10, and no absolute size')
+    floor = rule.get('minimum_size_pt', floors[role])
+    if type(floor) not in {int, float} or not math.isfinite(floor) or floor < floors[role]:
+        raise ValueError('Minimum size cannot weaken the readability floor')
+    if body.xpath('.//a:fld|.//*[@baseline and @baseline!="0"]|.//*[local-name()="oMath"]', namespaces=w.NS):
+        raise ValueError('Fields, formulas and superscripts require explicit specialist typography')
+    updates = []
+    for para in body.findall(f'{{{w.A}}}p'):
+        default = para.find(f'{{{w.A}}}pPr/{{{w.A}}}defRPr')
+        for run in para.findall(f'{{{w.A}}}r'):
+            if not ''.join(run.xpath('./a:t/text()', namespaces=w.NS)).strip():
+                continue
+            prop = run.find(f'{{{w.A}}}rPr')
+            raw = prop.get('sz') if prop is not None else None
+            if raw is None and default is not None:
+                raw = default.get('sz')
+            if raw is None:
+                raise ValueError('Unresolved inherited font size; inspect template before scaling')
+            size = round(int(raw) * factor)
+            if size < round(floor * 100):
+                raise ValueError('Scaling would create small text; shorten, choose another page, or split')
+            updates.append((run, size))
+    if not updates:
+        raise ValueError('No explicitly sized text to scale')
+    # Validate the entire shape before changing any run.
+    for run, size in updates:
+        child(run, 'rPr', first=True).set('sz', str(size))
+    for prop in body.xpath('.//a:defRPr|.//a:endParaRPr', namespaces=w.NS):
+        if prop.get('sz') is not None:
+            prop.set('sz', str(max(round(floor * 100), round(int(prop.get('sz')) * factor))))
 
 
 def untouched_fingerprint(root, allowed):
@@ -110,7 +160,7 @@ def untouched_fingerprint(root, allowed):
 
 def apply(source, plan_path, output):
     source, output = Path(source).resolve(), Path(output).resolve()
-    if source == output or output.exists():
+    if source == output or output.exists() or output.with_suffix('.typography.json').exists():
         raise ValueError('Use a new output path')
     plan = w.read_json(plan_path)
     if plan['source_sha256'] != w.sha(source):
@@ -155,13 +205,13 @@ def apply(source, plan_path, output):
             raise ValueError('Unexpected change outside declared text/geometry')
         data[ref.part_name] = w.dump_xml(root)
         changes.append(ref.part_name)
-    w.save_package(output, data)
+    w.publish_package(output, data)
     result = {'source': str(source), 'source_sha256': w.sha(source),
               'output_sha256': w.sha(output), 'shapes': len(rules),
               'changed_parts': changes, 'other_parts_byte_identical': True,
               'content_preserved': True, 'plan': str(Path(plan_path).resolve()),
               'visual_review': 'pending'}
-    w.write_json(output.with_suffix('.typography.json'), result)
+    w.write_new_json(output.with_suffix('.typography.json'), result)
     return result
 
 

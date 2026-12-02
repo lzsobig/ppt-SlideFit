@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import hashlib
+import re
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -43,7 +44,48 @@ def inspect_shape(shape, slide, issues, metrics=None, parent_path=None):
         issues.append({'slide': slide, 'shape_id':record['shape_id'] if record else None,'kind': 'inspection_unavailable', 'detail': str(exc)})
 
 
-def render(pptx, output):
+def parse_slide_selection(spec, max_slides):
+    selected = set()
+    for token in spec.split(','):
+        match = re.fullmatch(r'([0-9]+)(?:\s*-\s*([0-9]+))?', token.strip())
+        if not match:
+            raise ValueError(f'Invalid slide selection: {token!r}')
+        start = int(match[1])
+        end = int(match[2] or match[1])
+        if not 1 <= start <= end <= max_slides:
+            raise ValueError(f'Slide selection outside 1–{max_slides}: {token}')
+        selected.update(range(start, end + 1))
+    return sorted(selected)
+
+
+def planned_slide_selection(plan, count, source_count=None):
+    pages = plan['slides']
+    if (len(pages) != count or source_count not in (None, count)
+            or [int(page['source_slide']) for page in pages] != list(range(1, count + 1))):
+        return None, 'slide_sequence_changed'
+    if plan.get('font_replacements'):
+        return None, 'deck_wide_edit'
+    edit_keys = ('replacements', 'image_edits', 'borrow_objects', 'table_edits', 'chart_edits', 'slide_links')
+    selected = [i for i, page in enumerate(pages, 1)
+                if 'notes' in page or any(page.get(key) for key in edit_keys)]
+    return (selected, None) if selected else (None, 'no_edits_identified')
+
+
+def compare_slide(previous, current, destination):
+    from PIL import Image, ImageDraw
+    with Image.open(previous) as before, Image.open(current) as after:
+        resized_width = max(1, round(after.height * before.width / before.height))
+        left = before.convert('RGB').resize((resized_width, after.height), Image.Resampling.LANCZOS)
+        result = Image.new('RGB', (left.width + after.width, after.height + 32), 'white')
+        result.paste(left, (0, 32))
+        result.paste(after.convert('RGB'), (left.width, 32))
+        draw = ImageDraw.Draw(result)
+        draw.text((12, 10), 'Before', fill='black')
+        draw.text((left.width + 12, 10), 'After', fill='black')
+        result.save(destination)
+
+
+def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare_dir=None, pixel_width=1600):
     if sys.platform != 'win32':
         raise RuntimeError('PowerPoint rendering requires Windows and Microsoft PowerPoint')
     import pythoncom
@@ -51,6 +93,8 @@ def render(pptx, output):
     import shutil
     import tempfile
     from PIL import Image, ImageDraw
+    if slides is not None and from_plan is not None:
+        raise ValueError('Choose either slides or from_plan')
     pptx, output = Path(pptx).resolve(), Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -73,9 +117,29 @@ def render(pptx, output):
                 snapshot_canvas = {'width': int(source_size.get('cx')), 'height': int(source_size.get('cy'))}
             deck = app.Presentations.Open(str(copied), ReadOnly=True, Untitled=False, WithWindow=False)
             width, height = float(deck.PageSetup.SlideWidth), float(deck.PageSetup.SlideHeight)
-            for i in range(1, deck.Slides.Count + 1):
+            count = deck.Slides.Count
+            all_slides = list(range(1, count + 1))
+            fallback = None
+            if slides is not None:
+                selection = parse_slide_selection(slides, count)
+            elif from_plan is not None:
+                from workbench import read_json, sha
+                plan = read_json(from_plan)
+                receipt_path = pptx.with_suffix('.audit.json')
+                receipt = read_json(receipt_path) if receipt_path.is_file() else {}
+                if receipt.get('output_sha256') == snapshot_hash and receipt.get('plan_sha256'):
+                    if receipt.get('plan_sha256') and receipt['plan_sha256'] != sha(from_plan):
+                        raise ValueError('Fill plan does not match the rendered deck audit')
+                    selection, fallback = planned_slide_selection(plan, count, receipt.get('source_slide_count'))
+                else:
+                    selection, fallback = None, 'apply_receipt_unavailable'
+            else:
+                selection = None
+            selected = selection or all_slides
+            scope = 'full' if selected == all_slides else 'partial'
+            for i in selected:
                 slide = deck.Slides.Item(i)
-                slide.Export(str(output / f'slide-{i:03d}.png'), 'PNG', 1600, round(1600 * height / width))
+                slide.Export(str(output / f'slide-{i:03d}.png'), 'PNG', pixel_width, round(pixel_width * height / width))
                 for j in range(1, slide.Shapes.Count + 1):
                     shape = slide.Shapes.Item(j)
                     inspect_shape(shape, i, issues, metrics)
@@ -93,31 +157,45 @@ def render(pptx, output):
                     metric['coordinate_space']='unverified_renderer_points'
             # PDF export is optional: retain the per-slide PowerPoint PNG review
             # evidence even when Office cannot write a PDF beside a large deck.
-            try:
-                deck.SaveAs(str(output / 'preview.pdf'), 32)
-            except Exception as exc:
-                pdf_error = str(exc)
-            count = deck.Slides.Count
+            if scope == 'full' and not skip_pdf:
+                try:
+                    deck.SaveAs(str(output / 'preview.pdf'), 32)
+                except Exception as exc:
+                    pdf_error = str(exc)
             deck.Close()
             deck = None
         thumbs = []
-        for path in sorted(output.glob('slide-*.png')):
+        comparisons = {}
+        for number in selected:
+            name = f'slide-{number:03d}.png'
+            path = output / name
             with Image.open(path) as im:
-                thumb = im.convert('RGB'); thumb.thumbnail((480, 300)); thumbs.append(thumb)
-        columns = min(3, count)
-        rows = (count + columns - 1) // columns
+                thumb = im.convert('RGB')
+                thumb.thumbnail((480, 300))
+                thumbs.append(thumb)
+            if compare_dir is not None and (Path(compare_dir) / name).is_file():
+                filename = f'diff-{name}'
+                compare_slide(Path(compare_dir) / name, path, output / filename)
+                comparisons[str(number)] = filename
+        columns = min(3, len(selected))
+        rows = (len(selected) + columns - 1) // columns
         sheet = Image.new('RGB', (columns * 500, rows * 330), 'white')
         draw = ImageDraw.Draw(sheet)
-        for i, thumb in enumerate(thumbs):
+        for i, (number, thumb) in enumerate(zip(selected, thumbs)):
             x, y = (i % columns) * 500 + 10, (i // columns) * 330 + 25
-            sheet.paste(thumb, (x, y)); draw.text((x, y - 20), str(i + 1), fill='black')
+            sheet.paste(thumb, (x, y))
+            draw.text((x, y - 20), str(number), fill='black')
         sheet.save(output / 'contact-sheet.png')
+        pdf = output / 'preview.pdf'
         report = {'source': str(pptx), 'source_sha256': snapshot_hash,
                   'source_changed_during_render': hashlib.sha256(pptx.read_bytes()).hexdigest() != snapshot_hash,
                   'canvas_emu': snapshot_canvas,
+                  'render_scope': scope, 'rendered_slides': selected,
+                  'selection_fallback': fallback, 'compare_images': comparisons,
                   'slide_images': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(output.glob('slide-*.png'))},
                   'slides': count, 'renderer': 'Microsoft PowerPoint', 'issues': issues, 'object_metrics':metrics,
-                  'pdf_export': {'created': (output / 'preview.pdf').is_file(), 'warning': pdf_error},
+                  'pdf_export': {'created': pdf.is_file(), 'warning': pdf_error,
+                                 'sha256': hashlib.sha256(pdf.read_bytes()).hexdigest() if pdf.is_file() else None},
                   'visual_review': 'pending_human_or_model_inspection', 'note': 'Bounds are heuristics; inspect actual slides and original baseline. Animation playback is not tested by static rendering.'}
         (output / 'render-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         return report
@@ -139,5 +217,11 @@ def render(pptx, output):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('pptx'); p.add_argument('-o', '--output', required=True)
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument('--slides')
+    selection.add_argument('--from-plan')
+    p.add_argument('--skip-pdf', action='store_true')
+    p.add_argument('--compare-dir')
     args = p.parse_args()
-    print(json.dumps(render(args.pptx, args.output), ensure_ascii=False, indent=2))
+    print(json.dumps(render(args.pptx, args.output, slides=args.slides, from_plan=args.from_plan,
+                            skip_pdf=args.skip_pdf, compare_dir=args.compare_dir), ensure_ascii=False, indent=2))

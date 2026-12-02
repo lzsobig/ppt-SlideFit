@@ -110,14 +110,74 @@ class LayoutTests(unittest.TestCase):
         ann=l.w.read_json(self.annotations); ann['source_sha256']='old'; l.w.write_json(self.annotations,ann)
         with self.assertRaisesRegex(ValueError,'Stale'): self.plan()
 
-    def test_animated_and_protected_targets_refused(self):
+    def test_common_animation_is_preserved_but_motion_path_and_protection_are_refused(self):
         w=l.w; data=w.entries(self.damaged); part=w.refs(self.damaged)[0].part_name; root=w.xml(data[part]); ident=w.read_json(self.bindings)['slides'][0]['assignments'][0]['shape_id']
         timing=w.X.SubElement(root,f'{{{w.P}}}timing'); w.X.SubElement(timing,f'{{{w.P}}}spTgt',spid=ident); data[part]=w.dump_xml(root); w.save_package(self.damaged,data)
         bindings=w.read_json(self.bindings); bindings['source_sha256']=w.sha(self.damaged); w.write_json(self.bindings,bindings)
-        with self.assertRaisesRegex(ValueError,'animated'): self.plan()
+        plan=self.plan()
+        self.assertIn('object_animation_preserved',plan['warnings'])
+        path=self.root/'animated-plan.json'; l.write_new(path,plan); out=self.root/'animated-fixed.pptx'; l.apply(self.damaged,path,out)
+        before=w.xml(w.entries(self.damaged)[part]).xpath('//p:timing',namespaces=w.NS)
+        after=w.xml(w.entries(out)[part]).xpath('//p:timing',namespaces=w.NS)
+        self.assertEqual([w.X.tostring(n) for n in before],[w.X.tostring(n) for n in after])
+        motion=w.X.SubElement(timing,f'{{{w.P}}}animMotion'); cbhvr=w.X.SubElement(motion,f'{{{w.P}}}cBhvr'); target=w.X.SubElement(cbhvr,f'{{{w.P}}}tgtEl'); w.X.SubElement(target,f'{{{w.P}}}spTgt',spid=ident)
+        data[part]=w.dump_xml(root); w.save_package(self.damaged,data); bindings['source_sha256']=w.sha(self.damaged); w.write_json(self.bindings,bindings)
+        with self.assertRaisesRegex(ValueError,'motion_path'): self.plan()
         root.remove(timing); data[part]=w.dump_xml(root); w.save_package(self.damaged,data); bindings['source_sha256']=w.sha(self.damaged); w.write_json(self.bindings,bindings)
         ann=w.read_json(self.annotations); ann['slides'][0]['protected_shape_ids'].append(ident); w.write_json(self.annotations,ann)
         with self.assertRaisesRegex(ValueError,'protected'): self.plan()
+
+    def test_autofit_text_translates_without_changing_autofit_or_runs(self):
+        w=l.w; data=w.entries(self.damaged); part=w.refs(self.damaged)[0].part_name; root=w.xml(data[part]); assignments=w.read_json(self.bindings)['slides'][0]['assignments']
+        objects=w.objects(root)
+        for index,assignment in enumerate(assignments):
+            bodyPr=objects[assignment['shape_id']].find(f'{{{w.P}}}txBody/{{{w.A}}}bodyPr')
+            for old in bodyPr.xpath('./a:spAutoFit|./a:normAutofit|./a:noAutofit',namespaces=w.NS):
+                bodyPr.remove(old)
+            w.X.SubElement(bodyPr,f'{{{w.A}}}spAutoFit' if index % 2 == 0 else f'{{{w.A}}}normAutofit')
+        data[part]=w.dump_xml(root); w.save_package(self.damaged,data)
+        bindings=w.read_json(self.bindings); bindings['source_sha256']=w.sha(self.damaged); w.write_json(self.bindings,bindings)
+        plan=self.plan(); self.assertIn('spAutoFit_preserved_review_text_bounds',plan['warnings']); self.assertIn('normAutofit_preserved_review_renderer_font_scale',plan['warnings'])
+        path=self.root/'autofit-plan.json'; l.write_new(path,plan); out=self.root/'autofit-fixed.pptx'; l.apply(self.damaged,path,out)
+        before=w.xml(data[part]); after=w.xml(w.entries(out)[part])
+        self.assertEqual(before.xpath('//a:rPr',namespaces=w.NS) and [w.X.tostring(n) for n in before.xpath('//a:rPr',namespaces=w.NS)],
+                         after.xpath('//a:rPr',namespaces=w.NS) and [w.X.tostring(n) for n in after.xpath('//a:rPr',namespaces=w.NS)])
+        self.assertEqual(len(after.xpath('//a:spAutoFit',namespaces=w.NS)),len(assignments)//2)
+        self.assertEqual(len(after.xpath('//a:normAutofit',namespaces=w.NS)),len(assignments)-len(assignments)//2)
+
+    def test_placeholder_geometry_is_resolved_from_layout_and_materialized_on_apply(self):
+        w=l.w; deck=Presentation(); slide=deck.slides.add_slide(deck.slide_layouts[1])
+        title=slide.shapes.title; body=slide.placeholders[1]
+        title.text='Inherited title'; body.text='Inherited body'
+        source=self.root/'placeholders.pptx'; deck.save(source)
+        source_data=w.entries(source); part=w.refs(source)[0].part_name; source_root=w.xml(source_data[part])
+        title_id=str(title.shape_id); body_id=str(body.shape_id)
+        self.assertIsNone(l.transform(w.objects(source_root)[title_id]))
+        self.assertIsNone(l.transform(w.objects(source_root)[body_id]))
+        analysis=self.root/'placeholder-analysis.json'; l.analyze(source,analysis)
+        scene=l.scene(source.read_bytes()); objects=l.object_map(scene['slides'][0])
+        self.assertIn(objects[title_id]['geometry_source'],{'slide_layout','slide_master'})
+        self.assertIn(objects[body_id]['geometry_source'],{'slide_layout','slide_master'})
+        self.assertFalse(objects[title_id]['limits']); self.assertFalse(objects[body_id]['limits'])
+        annotations=self.root/'placeholder-regions.json'
+        l.w.write_json(annotations,{'source_sha256':w.sha(source),'review_note':'Reviewed inherited title and body placeholders',
+            'slides':[{'slide':1,'regions':[
+                {'id':'title-region','anchor_shape_id':title_id,'slots':[{'id':'title','role':'title','content_shape_id':title_id}]},
+                {'id':'body-region','anchor_shape_id':body_id,'slots':[{'id':'body','role':'body','content_shape_id':body_id,'placement':'baseline'}]},
+            ]}]})
+        bindings=self.root/'placeholder-bindings.json'; l.w.write_json(bindings,{'source_sha256':w.sha(source),'slides':[{'slide':1,'template_slide':1,'assignments':[
+            {'slot_id':'title','shape_id':title_id},{'slot_id':'body','shape_id':body_id}]}]})
+        plan=l.compile_plan(source,analysis,annotations,bindings)
+        self.assertIn('placeholder_geometry_override_written',plan['warnings'])
+        self.assertIn('inherited_placeholder_geometry_materialized',plan['warnings'])
+        path=self.root/'placeholder-plan.json'; l.write_new(path,plan)
+        out=self.root/'placeholder-fixed.pptx'; l.apply(source,path,out)
+        after=w.objects(w.xml(w.entries(out)[part]))
+        for ident in (title_id,body_id):
+            self.assertIsNotNone(l.transform(after[ident]))
+            self.assertIsNotNone(after[ident].xpath('./p:nvSpPr/p:nvPr/p:ph',namespaces=w.NS))
+        report=l.check(out,path,self.root/'placeholder-check.json')
+        self.assertTrue(report['geometry_passed']); self.assertFalse(report['issues'])
 
     def test_two_round_limit_and_no_measurements_is_not_pass(self):
         current=self.damaged
@@ -145,6 +205,17 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(any(i['kind']=='text_measurement_unavailable' for i in report['issues']))
         Image.new('RGB',(400,225),'blue').save(folder/'slide-001.png')
         with self.assertRaisesRegex(ValueError,'PNG'): l.check(self.damaged,path,self.root/'stale.json',folder)
+
+    def test_analyze_overlay_defaults_to_top_level_review_candidates(self):
+        folder=self.fake_render(self.source)
+        output=self.root/'focused-analysis.json'
+        result=l.analyze(self.source,output,folder,focus='top')
+        self.assertEqual(result['overlay_selection'],{'focus':'top','shape_ids':None})
+        candidates=result['review_candidates'][0]['objects']
+        self.assertTrue(candidates)
+        self.assertTrue(all(item['path']==[item['shape_id']] for item in candidates))
+        overlay=Path(result['slides'][0]['id_preview']['path'])
+        self.assertTrue(overlay.is_file())
 
     def test_protected_table_geometry_and_canvas_mismatch(self):
         w=l.w; deck=Presentation(self.damaged)

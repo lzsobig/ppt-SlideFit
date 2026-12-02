@@ -36,9 +36,12 @@
 
 ## 图片
 
-image_edits 仅支持带 embed 的普通 p:pic；形状 ID 必填。路径相对计划文件，支持绝对路径。图片转为独立 PNG 媒体并创建独立 relationship，保留原 blipFill、srcRect、xfrm、蒙版与边框。新照片按原底图像素比例裁剪，再沿用原裁剪，因此需查看最终裁剪；crop_center 在 0 到 1 之间。
+`image_edits` 可替换带内嵌图片的普通 `p:pic`，也可替换 `p:sp/p:spPr/a:blipFill` 形状填充。用 `analyze` 返回的 `shape_id` 或 `slot_id` 定位，显示名称和编号可能不同。`image_fill_kind` 标明是普通图片还是形状填充。路径相对计划文件，支持绝对路径。每次换图使用独立的媒体关系，形状、圆角、描边、投影和倒影保持原样。
 
-不自动修改链接图片、SVG alternate representation、动态 GIF、视频、填充在形状里的图片或不可解码的 EMF/WMF 底图。遇到这些情况要说明并使用已验证的 PowerPoint 编辑方法。
+- `fit: "cover"` 默认铺满。普通图片继续沿用原素材尺寸和原裁剪。形状填充按原框宽高比等比裁图，`crop_center` 支持两个 0 到 1 的焦点坐标。
+- `fit: "contain"` 完整保留图像，适合科研图。矩形和圆角矩形形状均可用，普通图片用原有矩形框。可选 `pad_color: "transparent"` 或 `"#FFFFFF"`。圆角仍由原框决定，实际图题、轴线和比例尺须看渲染复核。
+- `fit: "stretch"` 显式按框比例拉伸，科研证据图使用 `contain`。等比填充遇到非等比缩放的父组时，改用合适的框。
+- 链接图、SVG 备用表示、平铺填充、动图和无法解码的矢量底图交给 PowerPoint 手工处理。自定义几何的形状填充需手工处理。
 
 ## 同模板对象复用
 
@@ -75,4 +78,8 @@ table_edits 与 chart_edits 使用固定的上游结构，填在每个 slides �
 
 表格单元格替换仅用于普通单一格式单元格；富文本单元格默认拒绝处理，不能声称强调格式已保留。保持行列与合并结构，只改合并锚点。图表仅操作分析标记为可安全编辑的类别/数值经典图表，散点、气泡、ChartEx 和组合图表不自动替换。底层缓存和嵌入工作簿必须一致，检查实际图表与数据。
 
-apply 默认保留 transition 和 notes；不接受新 notes/speaker_notes 或修改 transition。本 skill 不提供强制绕过保真检查的选项。
+## 演讲者备注、跳转和回读
+
+- `slides[].notes` 省略时保留原备注。非空字符串按输出页写入原生备注，空字符串清除对应页原备注。每个复制页独立。
+- 保留模板切换。当前页里的原生页内链接按最终页序重绑。旧目标被省略或复制时，用输出页的 `slide_links` 指定关系 ID 与最终页号，例如 `{"rId5": 3}`，用 `{"rId5": null}` 移除。无法唯一确定时填充会报出页号和关系 ID。
+- `workbench.py readback final.pptx --plan fill-plan.json --template template.pptx --stale-term "旧项目名" -o readback.json` 核对成稿与计划，并报告常见占位词及指定旧词的页码和对象 ID。回读与 PowerPoint 逐页视觉验收分别执行。

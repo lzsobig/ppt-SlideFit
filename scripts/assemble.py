@@ -126,6 +126,19 @@ def assemble(inputs, output):
         visible_parts = {r.part_name for r in source_slides}
         for ref in source_slides:
             new = import_part(ref.part_name)
+            if table_rel is not None and old_styles.get('def'):
+                imported_slide = X.fromstring(data[new])
+                for table in imported_slide.xpath('//a:tbl', namespaces=NS):
+                    props = table.find(f'{{{NS["a"]}}}tblPr')
+                    if props is None:
+                        props = X.Element(f'{{{NS["a"]}}}tblPr')
+                        table.insert(0, props)
+                    style_id = props.find(f'{{{NS["a"]}}}tableStyleId')
+                    if style_id is None:
+                        style_id = X.SubElement(props, f'{{{NS["a"]}}}tableStyleId')
+                    if not style_id.text or not style_id.text.strip():
+                        style_id.text = old_styles.get('def')
+                data[new] = dump_xml(imported_slide)
             rid = add_presentation_rel(new, 'slide')
             X.SubElement(slist, f'{{{P}}}sldId', id=str(next_slide_id), attrib={f'{{{R}}}id': rid})
             next_slide_id += 1
@@ -151,9 +164,13 @@ def assemble(inputs, output):
         check = validate(candidate)
         if not check['passed']:
             raise ValueError(str(check['errors']))
-        save_package(output, data)
+        if output.with_suffix('.assembly.json').exists():
+            raise ValueError('Assembly audit output already exists')
+        from workbench import publish_package
+        publish_package(output, data)
     report = {'output': str(output), 'sha256': sha(output), 'mapping': mapping, 'validation': validate(output), 'visual_review': 'required; source themes retained separately'}
-    write_json(output.with_suffix('.assembly.json'), report)
+    from workbench import write_new_json
+    write_new_json(output.with_suffix('.assembly.json'), report)
     return report
 
 
