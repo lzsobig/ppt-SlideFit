@@ -65,7 +65,7 @@
 
 - 科研常用角色：`cover, section, question, context, method, result, mechanism, comparison, limitation, conclusion, references`。
 - 路演常用角色：`cover, section, hook, problem, solution, product, evidence, advantage, traction, business-model, roadmap, team, ask, closing`。
-- 10 页及以上实际使用 5-7 个版式家族；15 页及以上至少 8 个不同的 `layout_variant`。前者统计页面实际使用的家族，不统计设计合同中未使用的名称。
+- 10 页及以上可用 5–7 个家族、15 页及以上约八个变体作为检查节奏的参考。先核对实际画面与相邻页面的表达任务，连续比较需要的视觉一致性可以保留。
 - 每页 `layout_family` 必须属于 `design.layout_families`；合同中的家族名称必须唯一。这些是结构门禁，名称不同不证明视觉布局真正不同，仍需逐页看图。
 - 同一版式家族不连续超过 3 页；相邻页不能只换颜色或图片却保留同一构图。
 - 卡片式页面不能成为默认答案。连续卡片墙、无语义装饰线、空环、空胶囊和只为填满空间的形状直接判视觉不合格。

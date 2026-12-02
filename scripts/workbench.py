@@ -575,6 +575,7 @@ def duplicate_shape_ids(root):
 
 
 def apply(source, plan_path, output):
+    from binding_audit import audit as audit_bindings
     from native_review import apply_navigation, apply_notes, navigation_plan, prune, readback
 
     source, plan_path, output = Path(source).resolve(), Path(plan_path).resolve(), Path(output).resolve()
@@ -592,6 +593,8 @@ def apply(source, plan_path, output):
         raise ValueError('Missing or stale source_sha256; analyze the current template first')
     if not plan.get('slides'):
         raise ValueError('Plan must contain slides')
+    src_data, source_refs = entries(source), refs(source)
+    binding_report = audit_bindings(source, plan, plan_path.parent, package=src_data, references=source_refs)
     for page in plan['slides']:
         for edit in page.get('chart_edits', []):
             categories, series = edit.get('categories'), edit.get('series')
@@ -618,7 +621,6 @@ def apply(source, plan_path, output):
     report = check_plan(library, basic)
     if report['summary']['error']:
         raise ValueError('Template plan failed checks: ' + json.dumps(report['results'], ensure_ascii=False))
-    src_data, source_refs = entries(source), refs(source)
     navigation = navigation_plan(src_data, source_refs, plan['slides'])
     pres = xml(src_data['ppt/presentation.xml'])
     sequence_changed = [int(s['source_slide']) for s in plan['slides']] != list(range(1, len(source_refs) + 1))
@@ -701,11 +703,14 @@ def apply(source, plan_path, output):
         if not readback_report['passed']:
             raise ValueError(json.dumps(readback_report['errors'], ensure_ascii=False))
         readback_report['pptx'] = str(output)
+        if sha(source) != plan['source_sha256'] or plan_path.read_bytes() != plan_bytes:
+            raise ValueError('Source or fill plan changed during apply')
         if output.with_suffix('.audit.json').exists():
             raise ValueError('Audit output already exists')
         os.link(candidate, output)
     validation['pptx'] = str(output)
     result = {'output': str(output), 'source_sha256': sha(source), 'output_sha256': sha(output), 'mapping': audit, 'plan_sha256': hashlib.sha256(plan_bytes).hexdigest(), 'source_slide_count': len(source_refs), 'validation': validation, 'readback': readback_report, 'capacity': 'Requires rendered PowerPoint inspection; no automatic shrinking applied'}
+    result['binding_audit'] = binding_report
     write_new_json(output.with_suffix('.audit.json'), result)
     return result
 
@@ -732,6 +737,9 @@ def install_health(root=None):
         'scripts/reflow.py',
         'scripts/render_powerpoint.py',
         'scripts/workbench.py',
+        'scripts/page_selection.py',
+        'scripts/binding_audit.py',
+        'scripts/delivery.py',
         'scripts/media_gc.py',
         'scripts/workspace.py',
         'scripts/deck_audit.py',
@@ -832,6 +840,20 @@ def main():
     a = sub.add_parser('doctor'); a.add_argument('--against-install')
     a = sub.add_parser('analyze'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('apply'); a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('recommend', help='Plan an outline or query reviewed pages and components')
+    a.add_argument('analysis'); a.add_argument('--brief', required=True)
+    a.add_argument('--page-catalog'); a.add_argument('--pool', nargs='?', const='', metavar='LIBRARY')
+    a.add_argument('--template-id', action='append', default=[])
+    a.add_argument('--template', action='append', default=[]); a.add_argument('--components')
+    a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('check-bindings', help='Audit native targets before writing a deck')
+    a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('deliver', help='Check the exact deck and collect its final visual evidence')
+    a.add_argument('pptx'); a.add_argument('--template', required=True); a.add_argument('--plan', required=True)
+    a.add_argument('--previews'); a.add_argument('--observations'); a.add_argument('--slides')
+    a.add_argument('--check-only', action='store_true'); a.add_argument('--stale-term', action='append', default=[])
+    a.add_argument('--brief'); a.add_argument('--evidence'); a.add_argument('--design')
+    a.add_argument('--research-observations'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('validate'); a.add_argument('pptx'); a.add_argument('-o', '--output')
     a = sub.add_parser('readback')
     a.add_argument('pptx'); a.add_argument('--plan', required=True); a.add_argument('--template', required=True)
@@ -864,6 +886,37 @@ def main():
             result['passed'] = result['source_comparison']['passed']
     elif args.cmd == 'analyze': result = analyze(args.pptx); write_json(args.output, result)
     elif args.cmd == 'apply': result = apply(args.pptx, args.plan, args.output)
+    elif args.cmd == 'recommend':
+        from page_selection import base_outline, pool
+
+        if args.pool is None and (args.template_id or args.template or args.components):
+            p.error('--template-id, --template and --components require --pool')
+        if args.pool is None:
+            result = base_outline(args.analysis, args.brief, args.page_catalog)
+        else:
+            requests = read_json(args.components) if args.components else []
+            result = pool(args.analysis, args.brief, page_catalog=args.page_catalog, library=args.pool,
+                          template_ids=args.template_id, templates=args.template, component_requests=requests)
+        write_new_json(Path(args.output), result)
+    elif args.cmd == 'check-bindings':
+        from binding_audit import audit as audit_bindings
+
+        plan_path = Path(args.plan).resolve()
+        try:
+            result = audit_bindings(args.pptx, read_json(plan_path), plan_path.parent)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            result = {'passed': False, 'errors': [str(exc)]}
+        write_new_json(Path(args.output), result)
+    elif args.cmd == 'deliver':
+        from delivery import assess
+
+        result = assess(args.pptx, args.template, args.plan, args.output, previews=args.previews,
+                        observations=args.observations, slides=args.slides, stale_terms=args.stale_term,
+                        check_only=args.check_only, brief=args.brief, evidence=args.evidence,
+                        design_brief=args.design, research_observations=args.research_observations)
+        print(json.dumps({'report': str(Path(args.output).resolve() / 'delivery.json'),
+                          'passed': result['passed'], 'stages': result['stages']}, ensure_ascii=False, indent=2))
+        return 0 if result['passed'] else 1
     elif args.cmd == 'validate':
         result = validate(args.pptx)
         if args.output: write_json(args.output, result)

@@ -10,7 +10,7 @@ from test_profile import design_brief, make_evidence, research_brief, roadshow_b
 
 
 class ProfileGateTests(unittest.TestCase):
-    def audit(self, brief=None, mutate_evidence=None, mutate_design=None):
+    def audit(self, brief=None, mutate_evidence=None, mutate_design=None, strict=True):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             brief = brief or research_brief(['fig1'])
@@ -23,7 +23,7 @@ class ProfileGateTests(unittest.TestCase):
                 mutate_evidence(evidence)
             if mutate_design:
                 mutate_design(design)
-            completed, audit = run_profile(folder, brief, evidence, design, strict=True)
+            completed, audit = run_profile(folder, brief, evidence, design, strict=strict)
             self.assertIsNotNone(audit, completed.stderr)
             self.assertNotIn('Traceback', completed.stderr)
             return completed.returncode, audit
@@ -78,17 +78,24 @@ class ProfileGateTests(unittest.TestCase):
     def test_actual_family_count_boundaries(self):
         for families in (2, 4, 8):
             with self.subTest(families=families):
-                self.assert_rejected('layout_family_count_invalid', brief=self.long_brief(10, families))
+                brief = self.long_brief(10, families)
+                exit_code, audit = self.audit(brief=brief, strict=False)
+                self.assertEqual(exit_code, 0)
+                self.assertIn('layout_family_count_invalid', {w['code'] for w in audit['warnings']})
+                self.assertEqual(self.audit(brief=brief)[0], 1)
         for families in (5, 7):
             with self.subTest(families=families):
                 self.assertEqual(self.audit(brief=self.long_brief(10, families))[0], 0)
 
-    def test_fifteen_pages_need_eight_actual_variants(self):
+    def test_fifteen_pages_get_variant_guidance(self):
         brief = self.long_brief(15, 5)
         self.assertEqual(self.audit(brief=brief)[0], 0)
         for m in brief['messages']:
             m['layout_variant'] = 'single-variant'
-        self.assert_rejected('layout_variants_required', brief=brief)
+        exit_code, audit = self.audit(brief=brief, strict=False)
+        self.assertEqual(exit_code, 0)
+        self.assertIn('layout_variants_required', {w['code'] for w in audit['warnings']})
+        self.assertEqual(self.audit(brief=brief)[0], 1)
 
     def test_short_deck_and_general_stay_compatible(self):
         self.assertEqual(self.audit()[0], 0)

@@ -5,7 +5,7 @@ from pathlib import Path
 import components as atlas
 import registry as reg
 import workbench as w
-from import_objects import check_inheritance, physical_number
+from import_objects import check_inheritance, explicit_native_component, physical_number
 from layout import place_component, placement_region
 from recommend import KINDS, composition_pattern, load_primary, score_slide
 
@@ -61,7 +61,7 @@ def page_matches(message, entries, target=None):
             preview = source_preview(entry['loaded'], page['slide'])
             if not preview:
                 continue
-            candidate.update(template_id=ident, template_name=entry['name'], family=entry['family'],
+            candidate.update(template_id=ident, source_sha256=ident, template_name=entry['name'], family=entry['family'],
                              source_pptx=str(entry['loaded']['source']), preview=preview,
                              template_purpose=entry['purpose'],
                              registry_revision=entry['loaded']['revision'], template_semantics=sem,
@@ -100,6 +100,8 @@ def component_matches(request, entries, target):
     ids = request.get('protect_shape_ids', [])
     region, protected = placement_region(package, dest_ref, request.get('region_pt'), ids)
     candidates, excluded = [], []
+    if type(request.get('allow_explicit_native', False)) is not bool:
+        raise ValueError('allow_explicit_native must be a boolean')
     for ident, entry in sorted(entries.items(), key=lambda kv: (kv[0] != target, kv[0])):
         donor = entry['loaded']
         records = reg.search_records(donor, '', shape, count, None)
@@ -113,6 +115,7 @@ def component_matches(request, entries, target):
             srcpart = donor_refs[page - 1].part_name
             slots = [s for s in record['slots'] if not s['static']]
             available = [s['role'] for s in slots]
+            policy = 'inheritance'
             try:
                 if any(roles.count(role) > available.count(role) for role in set(roles)):
                     raise ValueError('missing_editable_slot_roles')
@@ -121,15 +124,22 @@ def component_matches(request, entries, target):
                     if inheritance_signature(package, dest_ref.part_name) != inheritance_signature(donor_data, srcpart):
                         raise ValueError('incompatible_theme_inheritance')
                 else:
-                    check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
                     physical_number(srcpart)
                     physical_number(dest_ref.part_name)
                     root = w.xml(donor_data[srcpart])
                     node = w.target_object(root, record, page)
+                    if request.get('allow_explicit_native'):
+                        try:
+                            check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
+                        except ValueError:
+                            explicit_native_component(package, donor_data, node)
+                            policy = 'explicit_native'
+                    else:
+                        check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
                     names = node.xpath('./*/p:cNvPr/@name', namespaces=w.NS)
                     if len(names) != 1 or len(root.xpath('//p:cNvPr[@name=$name]', namespaces=w.NS, name=names[0])) != 1:
                         raise ValueError('donor_shape_name_not_unique')
-                    if any(s['kind'] != 'text' or s['shape_id'] != record['shape_id'] for s in slots):
+                    if any(s['kind'] != 'text' or policy != 'explicit_native' and s['shape_id'] != record['shape_id'] for s in slots):
                         raise ValueError('registered_cross_template_import_supports_top_level_text_slots_only')
             except (ValueError, KeyError) as exc:
                 excluded.append({'template_id': ident, 'component_id': record['component_id'],
@@ -142,14 +152,16 @@ def component_matches(request, entries, target):
             hint = (dict(component_id=record['component_id'], position_emu=position) if ident == target else
                     dict(from_pptx=str(donor['source']), source_sha256=ident, source_slide=page,
                          shape_id=record['shape_id'], destination_slide=dest, position_emu=position,
-                         protect_shape_ids=ids, purpose=request['purpose'],
+                         protect_shape_ids=ids, purpose=request['purpose'], style_policy=policy,
                          registered_component=dict(library=str(donor['entry'].parent.parent),
                                                    component_id=record['component_id'],
                                                    revision=donor['revision'],
                                                    registry_sha256=donor['registry_sha256'])))
-            candidates.append(dict(template_id=ident, template_name=entry['name'],
+            candidates.append(dict(template_id=ident, source_sha256=ident, template_name=entry['name'],
                                    component_id=record['component_id'], name=record['name'], source_slide=page,
                                    scope='same_template' if ident == target else 'compatible_import',
+                                   cross_template_allowed=ident != target,
+                                   compatibility_review=['Check rendered type, paint, stroke and relationship to the target evidence'],
                                    preview=str(reg.cache_file(donor['root'], crop)) if crop in donor['manifest']['files'] else None,
                                    source_page_preview=source_preview(donor, page),
                                    editable_slots=[{k: s[k] for k in ('slot_id', 'role', 'name', 'source_visual_units') if k in s}

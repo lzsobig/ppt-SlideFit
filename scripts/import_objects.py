@@ -66,6 +66,68 @@ def check_inheritance(target, target_part, source, source_part):
         raise ValueError('Source theme/font/color-map inheritance differs; reuse a complete source slide instead')
 
 
+def explicit_native_component(target, source, node):
+    """Allow a self-styled text/shape group to cross theme boundaries."""
+    drawings = [tuple(xml(pkg['ppt/presentation.xml']).find(f'{{{P}}}sldSz').get(k) for k in ('cx', 'cy'))
+                for pkg in (target, source)]
+    if drawings[0] != drawings[1]:
+        raise ValueError('Explicit native import also requires the same canvas size')
+    donor = xml(source['ppt/presentation.xml'])
+    if donor.find(f'{{{P}}}embeddedFontLst') is not None:
+        raise ValueError('Explicit native import cannot transfer embedded fonts')
+    if (X.QName(node).localname not in {'sp', 'grpSp'}
+            or node.xpath('.//p:pic | .//p:graphicFrame | .//p:cxnSp | .//p:contentPart | .//p:style | .//p:ph | .//a:fld | .//a:schemeClr | .//a:sysClr', namespaces=NS)
+            or any(key.startswith(f'{{{R}}}') for child in node.iter() for key in child.attrib)):
+        raise ValueError('Explicit native import requires a self-styled shape/group without themed values or dependencies')
+    for shape in node.xpath('self::p:sp | .//p:sp', namespaces=NS):
+        if not shape.xpath('./p:spPr/a:noFill | ./p:spPr/a:solidFill | ./p:spPr/a:gradFill', namespaces=NS):
+            raise ValueError('Each explicit shape must specify its fill')
+        for run in shape.xpath('./p:txBody//a:r[a:t]', namespaces=NS):
+            prop = run.find(f'{{{A}}}rPr')
+            if prop is None or int(prop.get('sz', '0')) <= 0 or not prop.xpath('./a:solidFill/a:srgbClr', namespaces=NS):
+                raise ValueError('Every explicit text run must set size and RGB foreground')
+            fonts = [prop.find(f'{{{A}}}{name}') for name in ('latin', 'ea')]
+            if any(font is None or not font.get('typeface') or font.get('typeface').startswith('+') for font in fonts):
+                raise ValueError('Every explicit text run must name Latin and East Asian fonts')
+
+
+def import_text(node, item, source_slide, donor):
+    edit = registered_text_edit(item, donor) if 'registered_component' in item else item
+    if 'text' in edit or 'node_texts' in edit:
+        replace_text(node, edit)
+    children = edit.get('child_replacements', [])
+    if children:
+        if item.get('style_policy') != 'explicit_native' or X.QName(node).localname != 'grpSp':
+            raise ValueError('Child replacements require explicit native import of a group')
+        seen = set()
+        for child in children:
+            ident = str(child['shape_id'])
+            if ident in seen or ident == str(item['shape_id']) or set(child) - {'shape_id', 'text', 'node_texts'}:
+                raise ValueError('Duplicate or invalid imported child text target')
+            seen.add(ident)
+            replace_text(target_object(node, child, source_slide), child)
+
+
+def apply_fill_colors(node, item):
+    colors = item.get('fill_colors', {})
+    if not colors:
+        return
+    if item.get('style_policy') != 'explicit_native' or not isinstance(colors, dict) or any(
+            not isinstance(v, str) or not re.fullmatch('[A-Fa-f0-9]{6}', v) for pair in colors.items() for v in pair):
+        raise ValueError('fill_colors needs explicit native import and six-digit RGB mappings')
+    mapping = {key.upper(): value.upper() for key, value in colors.items()}
+    if len(mapping) != len(colors):
+        raise ValueError('Repeated source colors in fill_colors')
+    found = set()
+    for value in node.xpath('.//p:spPr/a:solidFill/a:srgbClr | .//p:spPr/a:gradFill/a:gsLst/a:gs/a:srgbClr', namespaces=NS):
+        old = value.get('val').upper()
+        if old in mapping:
+            value.set('val', mapping[old])
+            found.add(old)
+    if found != set(mapping):
+        raise ValueError('Fill palette contains a color absent from the selected shape fills')
+
+
 def physical_number(part):
     match = re.fullmatch(r'ppt/slides/slide(\d+)\.xml', part)
     if not match:
@@ -93,7 +155,7 @@ def registered_text_edit(item, source):
             or registration['registry_sha256'] != binding.get('registry_sha256')
             or registration['source'] != source):
         raise ValueError('Cross-template component registration changed; review again')
-    if 'props' not in item or 'text' in item or 'node_texts' in item:
+    if 'props' not in item or any(field in item for field in ('text', 'node_texts', 'child_replacements')):
         raise ValueError('Registered imports require props as their only text input')
 
     def unexpected_image(_):
@@ -101,10 +163,14 @@ def registered_text_edit(item, source):
 
     native = component_edit(registration, {'component_id': binding['component_id'], 'props': item['props']},
                             unexpected_image, [])
-    if (str(item['shape_id']) != native['shape_id'] or item['source_slide'] != native['source_slide']
-            or 'replacements' in native):
-        raise ValueError('Registered import must match the original top-level text object')
-    return {k: native[k] for k in ('text', 'node_texts') if k in native}
+    if str(item['shape_id']) != native['shape_id'] or item['source_slide'] != native['source_slide']:
+        raise ValueError('Registered import must match the reviewed source object')
+    edit = {k: native[k] for k in ('text', 'node_texts') if k in native}
+    if 'replacements' in native:
+        if item.get('style_policy') != 'explicit_native':
+            raise ValueError('Registered grouped text requires explicit native style')
+        edit['child_replacements'] = native['replacements']
+    return edit
 
 
 def import_objects(target, plan_path, output):
@@ -116,7 +182,9 @@ def import_objects(target, plan_path, output):
     node = shutil.which('node')
     if not node:
         raise ValueError('pptx-automizer requires Node.js 20 or newer')
-    plan = read_json(plan_path)
+    plan_bytes = plan_path.read_bytes()
+    plan_hash = hashlib.sha256(plan_bytes).hexdigest()
+    plan = json.loads(plan_bytes.decode('utf-8-sig'))
     if plan.get('source_sha256') != sha(target):
         raise ValueError('Missing/stale target source_sha256')
     imports = plan.get('imports')
@@ -132,15 +200,22 @@ def import_objects(target, plan_path, output):
             source = (plan_path.parent / item['from_pptx']).resolve()
             if source == output or item.get('source_sha256') != sha(source):
                 raise ValueError('Missing/stale donor source_sha256 or donor/output conflict')
-            text_edit = registered_text_edit(item, source) if 'registered_component' in item else item
             source_data, source_refs = entries(source), refs(source)
             destination_slide, source_slide = int(item['destination_slide']), int(item['source_slide'])
             if not 1 <= destination_slide <= len(original_refs) or not 1 <= source_slide <= len(source_refs):
                 raise ValueError('Source/destination slide is outside its deck')
             destpart, srcpart = original_refs[destination_slide - 1].part_name, source_refs[source_slide - 1].part_name
-            check_inheritance(data, destpart, source_data, srcpart)
             source_root = xml(source_data[srcpart])
             donor = target_object(source_root, item, source_slide)
+            policy = item.get('style_policy', 'inheritance')
+            if policy == 'explicit_native':
+                if 'position_emu' not in item or 'protect_shape_ids' not in item:
+                    raise ValueError('Explicit native import needs measured placement and protection')
+                explicit_native_component(data, source_data, donor)
+            elif policy == 'inheritance':
+                check_inheritance(data, destpart, source_data, srcpart)
+            else:
+                raise ValueError('Unknown component style policy')
             if X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} or donor.getparent().tag != f'{{{P}}}spTree':
                 raise ValueError('Import supports top-level text/decorative shapes, pictures, and groups only')
             if donor.xpath('.//p:ph | .//a:hlinkClick | .//a:hlinkMouseOver', namespaces=NS):
@@ -177,6 +252,8 @@ def import_objects(target, plan_path, output):
                 raise ValueError('Importer changed object styles/geometry; refuse to publish')
             if donor.xpath('.//a:t/text()', namespaces=NS) != new.xpath('.//a:t/text()', namespaces=NS):
                 raise ValueError('Importer changed donor text unexpectedly')
+            import_text(new, item, source_slide, source)
+            apply_fill_colors(new, item)
             if 'position_emu' in item:
                 from layout import overlap, protected_boxes
 
@@ -230,13 +307,12 @@ def import_objects(target, plan_path, output):
                 id_map[props.get('id')] = str(next_id); props.set('id', str(next_id)); next_id += 1
             for connection in new.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
                 connection.set('id', id_map[connection.get('id')])
-            if 'text' in text_edit or 'node_texts' in text_edit:
-                replace_text(new, text_edit)
             tree = destroot.find(f'{{{P}}}cSld/{{{P}}}spTree'); ext = tree.find(f'{{{P}}}extLst')
             tree.insert(list(tree).index(ext) if ext is not None else len(tree), new)
             data[destpart], data[rels_name(destpart)] = dump_xml(destroot), dump_xml(destrels)
             audit.append({'from_pptx': str(source), 'source_sha256': sha(source), 'source_slide': source_slide,
                           'source_shape_id': str(item['shape_id']), 'destination_slide': destination_slide,
+                          'style_policy': policy, 'fill_colors': item.get('fill_colors', {}),
                           'imported_name': marker, 'purpose': item.get('purpose'), 'geometry': 'translated at native size' if placement else 'original coordinates retained',
                           **({'placed_box': placement} if placement else {})})
         data['[Content_Types].xml'] = dump_xml(types)
@@ -257,9 +333,13 @@ def import_objects(target, plan_path, output):
             raise ValueError(str(check['errors']))
         if output.with_suffix('.imports.json').exists():
             raise ValueError('Import audit output already exists')
+        if sha(target) != plan['source_sha256'] or sha(plan_path) != plan_hash or any(
+                sha(row['from_pptx']) != item['source_sha256'] for row, item in zip(audit, imports)):
+            raise ValueError('Target, donor or plan changed during import')
         from workbench import publish_package
         publish_package(output, data)
-    report = {'output': str(output), 'source_sha256': sha(target), 'output_sha256': sha(output),
+    report = {'output': str(output), 'source_sha256': plan['source_sha256'], 'output_sha256': sha(output),
+              'plan_sha256': plan_hash,
               'backend': 'pptx-automizer@0.9.4 staging + native preservation adapter', 'imports': audit,
               'validation': validate(output), 'visual_review': 'required; no imported-object animation support'}
     from workbench import write_new_json

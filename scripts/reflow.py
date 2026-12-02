@@ -47,14 +47,7 @@ def native_placement(root, node, ident, edit, canvas):
     return [round(n / PT, 3) for n in (x, y, width, height)]
 
 
-def apply(source, plan_path, output):
-    source, plan_path, output = (Path(p).resolve() for p in (source, plan_path, output))
-    receipt = output.with_suffix('.reflow.json')
-    if output == source or output.exists() or receipt.exists():
-        raise ValueError('Use a new output path')
-    plan_sha = w.sha(plan_path)
-    plan = w.read_json(plan_path)
-    source_sha = w.sha(source)
+def compile_edits(source, plan, source_sha):
     if not isinstance(plan, dict) or plan.get('schema') != 'ppt-slidefit-reflow.v1' or plan.get('source_sha256') != source_sha:
         raise ValueError('Plan schema or source hash mismatch')
     data = w.entries(source)
@@ -102,12 +95,23 @@ def apply(source, plan_path, output):
             changed[ident] = changes
         pages[index] = changed
         data[part] = w.dump_xml(root)
+    return data, pages, [refs[i - 1].part_name for i in sorted(pages)]
+
+
+def apply(source, plan_path, output):
+    source, plan_path, output = (Path(p).resolve() for p in (source, plan_path, output))
+    receipt = output.with_suffix('.reflow.json')
+    if output == source or output.exists() or receipt.exists():
+        raise ValueError('Use a new output path')
+    plan_sha = w.sha(plan_path)
+    source_sha = w.sha(source)
+    data, pages, parts = compile_edits(source, w.read_json(plan_path), source_sha)
     if w.sha(source) != source_sha or w.sha(plan_path) != plan_sha:
         raise ValueError('Source or plan changed during replay')
     w.publish_package(output, data)
     result = {'source': str(source), 'source_sha256': source_sha, 'plan_sha256': plan_sha,
               'output': str(output), 'output_sha256': w.sha(output), 'pages': pages,
-              'changed_parts': [refs[i - 1].part_name for i in sorted(pages)]}
+              'changed_parts': parts}
     w.write_new_json(receipt, result)
     return result
 

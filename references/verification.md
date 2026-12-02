@@ -1,5 +1,20 @@
 # 保真与质量检查
 
+## 统一交付门禁
+
+```text
+python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json -o exports/filled.pptx
+python scripts/workbench.py deliver exports/filled.pptx --template sources/template.pptx --plan analysis/fill-plan.json -o validation/delivery
+```
+
+第一次检查核对来源、对象保真、计划内容和旧占位符，并实际用 PowerPoint 渲染。对照 `visual-review-tasks.json` 打开每张 PNG。复制任务文件，逐页填写 `planned_takeaway` 对应的画面观察 `note`、`page_kind`、内容页的 `layout_group`、`density` 和 `two_half_images`，以及 `required_checks` 所列的布尔项 `checks`。有几何提示的页说明实际观察，并记录 `geometry_reviewed: true`。保留文件顶部的哈希，用 `--observations` 重跑同一命令。连续同构仅在所有相关页都有同一个具体 `series_rationale` 且信息量合适时通过。
+
+- 交付通过需要结构、内容、对象保真、PowerPoint 渲染和逐页视觉观察全部通过。`--stale-term` 可重复传递须清除的内容。`--check-only` 只用已有证据，`--previews` 指定匹配成稿的现有渲染。
+- 科研整稿还要传 `--research-observations`。已编译 storyboard 内的材料合同自动读取，也可显式给 `--brief`、`--design`、`--evidence`。填充计划的每张曲线、子图或共用图例绑定其实际使用资产的证据 ID 和哈希。图边、图例、坐标单位和投影尺寸的记录方式见 [科研成稿绑定验收](#科研成稿绑定验收)。
+- 5 页及以上的整稿还要为每张正文记录 `contribution`、至少两项具体的 `content_units` 和推荐列表中的 `visual_family`。主图的读法和由它支持的解释可以是两项内容。对小字候选要按放映尺寸核实，`small_text_review` 写明对象和处理结果。
+- `--slides 5,8` 用于普通快速替换、局部试排或组件调入。要求覆盖计划中的所有改动。reflow 会按原生编辑重放并逐部件核对，导入计划核对供体、目标、组件文字与适用的样式证据。
+- `delivery.json` 给出失败阶段、定位及按对象列出的原生操作能力。独立图片可替换，原生图表及其内嵌数据簿单独记录。实际视觉记录和修复后成稿的哈希需一致。静态快照只支持放映画面检查。
+
 ## 结构检查
 
 apply 自动检查来源哈希、源页存在性、表格/图表能力、原对象结构与样式指纹，并输出 filled.audit.json。validate 检查 XML 可解析性、内部 relationship 目标和 shape ID 冲突，不等于完整 OOXML XSD 校验或 Office 无需修复证明。
@@ -19,7 +34,7 @@ python scripts/profile.py analysis/content-brief.json --evidence analysis/eviden
 - errors 非空时停止，不进入选页或填充。
 - `research` 的结果图表和表格必须有证据 ID；`roadshow` 的 evidence/traction 页必须有证据 ID 和 SO WHAT。
 - evidence manifest 的资产必须存在、SHA256 匹配、裁切有效；科研原图 `redrawn` 必须为 false。
-- figure 资产必须记录非空图号；图片类资产缺少显式 `redrawn` 会拒绝。页面家族必须在设计合同中声明，10 页及以上实际使用 5-7 个家族，15 页及以上至少 8 个变体；仍需看图确认名称背后有真实版式差异。
+- figure 资产必须记录非空图号；图片类资产缺少显式 `redrawn` 会拒绝。页面家族在设计合同中声明，家族和变体数量作为节奏提示。看图确认布局安排有助于讲述。
 - `design-brief.json` 必须锁定页面角色、网格、色板、字体角色、版式家族、图片政策、动效 profile 和原生可编辑政策。
 - 每个科研/路演页面必须有 action title、layout family、layout variant、narrative job、expected objects 和 design commitments。
 - `profile-audit.json` 通过只证明合同和资产一致，不证明论文图完整、标题科学、视觉语义正确或渲染无溢出。
@@ -47,6 +62,8 @@ render_powerpoint.py 使用独立 COM 实例、禁用宏、临时副本和只读
 无 PowerPoint 时可用可用的 LibreOffice + Poppler 生成辅助预览，并注明替代渲染器与动画/公式限制；没有可用渲染器时只能报告结构验证，不能声称视觉验收完成。
 
 ## 测试脚本
+
+`python scripts/run_tests.py --output <新的验证目录>` 依次运行 unittest 和五组行为回归，将每组结果写入日志。`--unit-only` 只执行 unittest。完整回归需要可选注册库和对象暂存依赖。
 
 `python tests/test_profile.py --output <独立验证目录>` 检查科研与路演 profile、证据哈希、裁切、原图重绘拒绝、SO WHAT、SCR、页面角色、设计承诺、预期对象和设计 brief。该测试只验证合同结构，不证明实际论文图完整或渲染通过。
 

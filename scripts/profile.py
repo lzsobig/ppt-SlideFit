@@ -160,9 +160,9 @@ def validate_content(brief, errors, warnings):
     if profile in {'research', 'roadshow'}:
         actual_families = {family for family in layout_sequence if family is not None}
         if len(messages) >= 10 and not 5 <= len(actual_families) <= 7:
-            errors.append(issue('layout_family_count_invalid', '10+ page profile decks must use five to seven layout families'))
+            warnings.append(issue('layout_family_count_invalid', 'Check the page rhythm; 10+ pages often benefit from five to seven layout families'))
         if len(messages) >= 15 and len(layout_variants) < 8:
-            errors.append(issue('layout_variants_required', '15+ page profile decks need at least eight layout variants'))
+            warnings.append(issue('layout_variants_required', 'Check the page rhythm; 15+ pages often benefit from eight distinct variants'))
         run_family = None
         run_length = 0
         for family in layout_sequence:

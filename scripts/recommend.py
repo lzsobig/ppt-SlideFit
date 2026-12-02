@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from workbench import read_json, sha, write_json
+from workbench import NS, finite_number, read_json, sha, write_json, xml
 from template_fill_pptx.checker import _geometry_capacity_width, _visual_width
 
 KINDS = {'cover', 'section', 'points', 'comparison', 'steps', 'image-text', 'table', 'chart'}
@@ -37,6 +37,15 @@ def capacity(slot):
         geometry=slot.get('geometry', {}), text_metrics=slot.get('text_metrics', {}))
 
 
+def picture_frame_fits(obj, minimum):
+    geometry = obj.get('geometry_xml')
+    if not geometry:
+        return False
+    extent = xml(geometry.encode('utf-8')).find('a:ext', namespaces=NS)
+    return extent is not None and all(int(extent.get(key, 0)) >= float(points) * 12700
+                                      for key, points in zip(('cx', 'cy'), minimum))
+
+
 def score_slide(message, slide):
     slots = slide.get('slots', [])
     title = next((s for s in slots if s.get('role') == 'title_candidate'), None)
@@ -56,6 +65,13 @@ def score_slide(message, slide):
     wanted_images = int(message.get('images', 1 if kind == 'image-text' else 0))
     if len(pictures) < wanted_images:
         issues.append('insufficient_picture_frames'); score -= 60
+    minimum = message.get('min_picture_frame_pt')
+    if minimum is not None:
+        if (not isinstance(minimum, list) or len(minimum) != 2
+                or any(not finite_number(value) or float(value) <= 0 for value in minimum)):
+            raise ValueError('min_picture_frame_pt must contain positive width and height')
+        if sum(picture_frame_fits(obj, minimum) for obj in pictures) < wanted_images:
+            issues.append('insufficient_picture_frames_at_minimum_size'); score -= 60
     points = message.get('points', [])
     paragraph_slots = sum(max(1, s.get('paragraph_count', 1)) for s in bodies)
     if kind in {'points', 'comparison', 'steps', 'image-text'} and points and paragraph_slots < len(points):
@@ -100,7 +116,8 @@ def load_primary(path):
     return {'path': str(source), 'sha256': result['source_sha256'], 'slides': result['slides']}
 
 
-def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None, reviewed_only=False):
+def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None, reviewed_only=False,
+              candidate_limit=3):
     primary = load_primary(primary_path); brief = read_json(brief_path)
     profile = brief.get('profile', 'general')
     if not isinstance(profile, str) or profile not in PROFILES:
@@ -180,7 +197,7 @@ def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None
             'narrative_job': message.get('narrative_job'),
             'expected_objects': list(message.get('expected_objects', [])),
             'design_commitments': list(message.get('design_commitments', [])),
-            'primary_candidates': current[:3], 'library_candidates': library_candidates[:3],
+            'primary_candidates': current[:candidate_limit], 'library_candidates': library_candidates[:candidate_limit],
             'next_action': 'inspect_primary_previews' if fitting else 'inspect_primary_then_library_or_split',
             'automatic_selection': False})
         if page_catalog is not None:

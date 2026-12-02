@@ -24,7 +24,7 @@ def nonempty(value):
 
 
 def draft(analysis, brief, assets, output, evidence=None, design=None, page_catalog=None,
-          *, library=None, discover_library=False):
+          *, library=None, discover_library=False, plan_global=False):
     if Path(output).exists():
         raise ValueError('Storyboard output must be new')
     source = load_primary(analysis)
@@ -63,6 +63,9 @@ def draft(analysis, brief, assets, output, evidence=None, design=None, page_cata
               'brief_sha256': w.sha(brief), 'assets': str(Path(assets).resolve()),
               'assets_sha256': w.sha(assets), 'pages': pages,
               'limits': 'Draft candidates are not page choices; agent inspects source pages and images before binding.'}
+    if plan_global:
+        from page_selection import base_outline
+        result['outline_proposal'] = base_outline(analysis, brief, page_catalog)
     if discover_library:
         from library_discovery import page_matches
         for page, message in zip(pages, content['messages']):
@@ -127,7 +130,8 @@ def checked(path):
         ident = page['message_id']
         allowed = {'message_id', 'title', 'takeaway', 'composition', 'source_slide', 'selection_reason',
                    'reviewed', 'candidates', 'title_shape_id', 'text_bindings', 'retained_images',
-                   'visual', 'table_edits', 'chart_edits', 'retained_data_objects', 'notes', 'slide_links', 'narrative', 'library_candidates', 'component_bindings'}
+                   'visual', 'table_edits', 'chart_edits', 'retained_data_objects', 'notes', 'slide_links', 'narrative', 'library_candidates', 'component_bindings',
+                   'binding_review'}
         if set(page) - allowed:
             raise ValueError('Unknown page instructions: ' + ', '.join(sorted(set(page) - allowed)))
         if page.get('reviewed') is not True:
@@ -261,6 +265,8 @@ def checked(path):
             slide['notes'] = page['notes']
         if 'slide_links' in page:
             slide['slide_links'] = page['slide_links']
+        if 'binding_review' in page:
+            slide['binding_review'] = page['binding_review']
         bindings = page.get('component_bindings', [])
         if not isinstance(bindings, list):
             raise ValueError('component_bindings must be an array')
@@ -273,6 +279,9 @@ def checked(path):
         slides.append(slide)
     from native_review import navigation_plan
     navigation_plan(package, refs, slides)
+    from binding_audit import audit as audit_bindings
+    audit_bindings(plan['source_pptx'], native_plan(plan, slides, path), Path(path).resolve().parent,
+                   package=package, references=refs)
     return plan, slides, warnings
 
 
@@ -333,12 +342,20 @@ def compile_plan(path, output):
     if Path(output).exists():
         raise ValueError('Fill plan must be new')
     board, slides, warnings = checked(path)
-    result = {'source_sha256': board['source_sha256'], 'slides': slides}
+    result = native_plan(board, slides, path)
     result['storyboard_binding'] = {'schema': 'ppt-slidefit-storyboard-binding.v2',
                                     'path': str(Path(path).resolve()), 'sha256': w.sha(path),
                                     'plan_sha256': digest(result)}
     w.write_json(output, result)
     return {'output': str(Path(output).resolve()), 'warnings': warnings, 'visual_review': 'pending'}
+
+
+def native_plan(board, slides, path):
+    result = {'source_sha256': board['source_sha256'], 'slides': slides}
+    if 'binding_annotations' in board:
+        spec = board['binding_annotations']
+        result['binding_annotations'] = {**spec, 'path': str((Path(path).resolve().parent / spec['path']).resolve())}
+    return result
 
 
 def verify_binding(plan):
@@ -353,7 +370,8 @@ def verify_binding(plan):
             for image, edit in zip(page['visual']['images'], slide['image_edits']):
                 if 'fit' not in image:
                     edit.pop('fit')
-    if board['source_sha256'] != plan['source_sha256'] or slides != plan['slides']:
+    expected = native_plan(board, slides, binding['path'])
+    if any(expected.get(k) != content.get(k) for k in ('source_sha256', 'slides', 'binding_annotations')):
         raise ValueError('Fill plan does not match the reviewed storyboard')
 
 
@@ -363,12 +381,13 @@ if __name__ == '__main__':
     d = sub.add_parser('draft'); d.add_argument('analysis'); d.add_argument('brief'); d.add_argument('assets'); d.add_argument('-o', '--output', required=True)
     d.add_argument('--evidence'); d.add_argument('--design')
     d.add_argument('--page-catalog'); d.add_argument('--library'); d.add_argument('--discover-library', action='store_true')
+    d.add_argument('--plan-global', action='store_true')
     c = sub.add_parser('check'); c.add_argument('storyboard'); c.add_argument('-o', '--output', required=True)
     c = sub.add_parser('compile'); c.add_argument('storyboard'); c.add_argument('-o', '--output', required=True)
     args = p.parse_args()
     if args.command == 'draft':
         draft(args.analysis, args.brief, args.assets, args.output, args.evidence, args.design, args.page_catalog,
-              library=args.library, discover_library=args.discover_library)
+              library=args.library, discover_library=args.discover_library, plan_global=args.plan_global)
         print('Draft created; inspect source pages and material images before making bindings')
     elif args.command == 'compile':
         print(json.dumps(compile_plan(args.storyboard, args.output), ensure_ascii=False))

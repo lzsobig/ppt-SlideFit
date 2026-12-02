@@ -1,0 +1,203 @@
+"""Shortlist native resources and plan page choices across an outline."""
+from pathlib import Path
+
+import workbench as w
+from recommend import recommend, score_slide
+
+
+def tier(candidate):
+    return (candidate.get('page_use_match') is True,
+            candidate.get('composition_match') is True)
+
+
+def group(candidate):
+    semantics = candidate.get('template_semantics') or {}
+    label = semantics.get('layout_group') or semantics.get('pattern')
+    if label:
+        return ' '.join(label.split()).casefold()
+    return f"unreviewed:{candidate['source_sha256']}:{candidate['source_slide']}"
+
+
+def fits_page_role(message, candidate):
+    role = message.get('role')
+    kind = message['kind']
+    native = candidate.get('page_type')
+    sem = candidate.get('template_semantics') or {}
+    if kind == 'cover':
+        return native != 'ending_candidate'
+    if role in ('closing', 'appendix') or kind == 'section':
+        return native != 'cover_candidate'
+    return native not in ('cover_candidate', 'ending_candidate', 'toc_candidate') and sem.get('pattern') != 'title-led'
+
+
+def sequence(messages, shortlists):
+    """Choose from equally suitable semantic tiers and penalize prolonged repetition."""
+    states = {(None, 0): (0., [])}
+    for message, candidates in zip(messages, shortlists):
+        eligible = [c for c in candidates if c['estimated_fit'] and fits_page_role(message, c)]
+        if eligible:
+            # Changing a confirmed purpose or composition to gain variety can
+            # defeat the argument on the page. Keep the best available tier.
+            best = tier(eligible[0])
+            eligible = [c for c in eligible if tier(c) == best]
+        options = eligible or [None]
+        following = {}
+        for (previous, run), (cost, path) in states.items():
+            for rank, candidate in enumerate(options):
+                marker = (group(candidate) if candidate and message['kind'] not in ('cover', 'section')
+                          and message.get('role') not in ('cover', 'closing', 'appendix') else None)
+                length = min(run + 1, 3) if marker and marker == previous else int(marker is not None)
+                series = message.get('compare_series')
+                repeat_cost = 0 if series and len(path) >= 2 and all(
+                    m.get('compare_series') == series for m in messages[len(path) - 2:len(path)]) else 3
+                new = (cost + rank * .4 + (repeat_cost if length == 3 else 0), [*path, candidate])
+                key = marker, length
+                if key not in following or new[0] < following[key][0]:
+                    following[key] = new
+        states = following
+    return min(states.values(), key=lambda result: result[0])[1]
+
+
+def outline_findings(messages, choices):
+    runs, findings = [], []
+    for i, (message, candidate) in enumerate(zip(messages, choices), 1):
+        if candidate is None:
+            findings.append({'kind': 'no_fitting_page', 'slides': [i]})
+        if (i > 1 and message['kind'] not in ('cover', 'section')
+                and messages[i - 2]['kind'] not in ('cover', 'section')
+                and message.get('role') not in ('closing', 'appendix')
+                and messages[i - 2].get('role') not in ('closing', 'appendix')):
+            old = messages[i - 2]
+            argument = message.get('argument_id')
+            same_takeaway = message.get('so_what') and message['so_what'].strip() == (old.get('so_what') or '').strip()
+            if same_takeaway or (argument and argument == old.get('argument_id')):
+                findings.append({'kind': 'check_consolidation', 'slides': [i - 1, i],
+                                 'reason': 'Review whether both pages advance the argument independently and whether evidence fits at projection size.'})
+            narrative = old.get('narrative')
+            if isinstance(narrative, dict) and not str(narrative.get('transition') or '').strip():
+                findings.append({'kind': 'missing_transition', 'slides': [i - 1, i]})
+        marker = (group(candidate) if candidate and message['kind'] not in ('cover', 'section')
+                  and message.get('role') not in ('cover', 'closing', 'appendix') else None)
+        if marker is None or not runs or runs[-1][0] != marker or runs[-1][1][-1] != i - 1:
+            if marker:
+                runs.append((marker, [i]))
+        else:
+            runs[-1][1].append(i)
+    for marker, pages in runs:
+        if len(pages) < 3:
+            continue
+        series_ids = [messages[i - 1].get('compare_series') for i in pages]
+        findings.append({'kind': 'review_repeated_layout', 'slides': pages, 'layout_group': marker,
+                         'declared_comparison_series': series_ids[0] if series_ids[0] and len(set(series_ids)) == 1 else None})
+    return findings
+
+
+def plan_outline(messages, shortlists):
+    baseline = [next((c for c in candidates if c['estimated_fit']), None) for candidates in shortlists]
+    planned = sequence(messages, shortlists)
+    rows = []
+    for message, old, new in zip(messages, baseline, planned):
+        rows.append({'message_id': message['id'], 'title': message.get('title'),
+                     'takeaway': message.get('so_what'), 'evidence_ids': message.get('evidence_ids', []),
+                     'narrative': message.get('narrative'), 'independent': old, 'proposed': new,
+                     'reason': ('no_structurally_fitting_candidate' if new is None else
+                                'best_fitting_page' if old == new else
+                                'independent_page_has_wrong_role' if old and not fits_page_role(message, old) else
+                                'same_semantic_tier_with_less_repetition')})
+    return {'pages': rows, 'baseline_findings': outline_findings(messages, baseline),
+            'findings': outline_findings(messages, planned), 'automatic_selection': False}
+
+
+def base_outline(analysis, brief, page_catalog=None):
+    messages = w.read_json(brief)['messages']
+    shortlist = recommend(analysis, brief, page_catalog=page_catalog, candidate_limit=None)
+    result = plan_outline(messages, [m['primary_candidates'] for m in shortlist['matches']])
+    return {**result, 'brief_sha256': w.sha(brief), 'analysis_sha256': w.sha(analysis),
+            'page_catalog_sha256': w.sha(page_catalog) if page_catalog else None}
+
+
+def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), templates=(), component_requests=()):
+    """Reuse the registry as the pool and keep each native base deck independently executable."""
+    from library_discovery import component_matches, local_entries, page_matches
+    from recommend import load_primary
+
+    root = w.component_library_root(library)
+    primary = load_primary(analysis)
+    messages = w.read_json(brief)['messages']
+    provided = {w.sha(path): Path(path).resolve() for path in templates}
+    ids = list(dict.fromkeys([primary['sha256'], *template_ids, *provided])) if template_ids or provided else None
+    entries, warnings = local_entries(root, ids)
+    raw = {ident: w.analyze(path) for ident, path in provided.items()
+           if ident != primary['sha256'] and not entries.get(ident, {}).get('pages')}
+    warnings = [row for row in warnings if row.get('template_id') not in raw]
+    if not page_catalog and primary['sha256'] in entries and entries[primary['sha256']]['pages']:
+        page_catalog = entries[primary['sha256']]['loaded']['root'] / 'page-catalog.json'
+    base = recommend(analysis, brief, page_catalog=page_catalog, candidate_limit=None)
+    groups = {}
+    all_rows = []
+    for message, match in zip(messages, base['matches']):
+        own = match['primary_candidates']
+        reviewed = page_matches(message, entries, primary['sha256'])
+        others = [candidate for candidate in reviewed if candidate['template_id'] != primary['sha256']]
+        for ident, template in raw.items():
+            candidates = [score_slide(message, slide) for slide in template['slides']]
+            for candidate in sorted(candidates, key=lambda row: (-row['score'], row['source_slide'])):
+                if candidate['estimated_fit']:
+                    others.append(dict(candidate, template_id=ident, source_sha256=ident,
+                                       source_pptx=str(provided[ident]), preview=None, semantic_review_required=True,
+                                       reason='Provided deck has no reviewed page catalog; open and inspect this source page.'))
+        own_reviewed = {candidate['source_slide']: candidate for candidate in reviewed
+                        if candidate['template_id'] == primary['sha256']}
+        own = [dict(candidate, **{k: v for k, v in own_reviewed.get(candidate['source_slide'], {}).items()
+                                  if k not in candidate}) for candidate in own]
+        options = [{**c, 'strategy': 'whole_page'} for c in [*own, *others]]
+        all_rows.append({'message_id': message['id'], 'candidates': [c for c in options if c['estimated_fit']][:3],
+                         'library_pages': [c for c in options if c['source_sha256'] != primary['sha256']][:3],
+                         'excluded_base_pages': [{'source_slide': c['source_slide'], 'issues': c['issues']}
+                                                 for c in own if not c['estimated_fit']][:3]})
+        by_template = {primary['sha256']: own}
+        for candidate in others:
+            by_template.setdefault(candidate['template_id'], []).append(candidate)
+        for ident, bucket in by_template.items():
+            groups.setdefault(ident, [[] for _ in messages])[len(all_rows) - 1] = bucket
+    components = {}
+    if not isinstance(component_requests, (list, tuple)) or any(not isinstance(r, dict) for r in component_requests):
+        raise ValueError('Component requests must be a list of placement objects')
+    for request in component_requests:
+        ident = request.get('message_id')
+        if ident not in {m['id'] for m in messages} or ident in components:
+            raise ValueError('Component request requires a distinct content-brief message_id')
+        if not all(isinstance(request.get(k), str) and request[k].strip() for k in ('purpose', 'material_source')):
+            raise ValueError('Component request requires purpose and material_source')
+        target = request.get('target_template_id', primary['sha256'])
+        components[ident] = (request, component_matches(request, entries, target))
+
+    for row in all_rows:
+        for candidate in (*row['candidates'], *row['library_pages']):
+            candidate['reason'] = candidate.get('reason') or ('Fits native objects and estimated capacity; review visual purpose.'
+                                                               if candidate['estimated_fit'] else 'Review listed capacity and object exclusions.')
+        if row['message_id'] not in components:
+            row['decision'] = 'Start with a fitting reviewed whole page. Search components when the selected page has a measured gap.'
+            continue
+        request, (matched, excluded) = components[row['message_id']]
+        row['placement_request'] = request
+        row['candidates'].extend({**c, 'strategy': 'supplement_page', 'reason': request['purpose']} for c in matched)
+        row['excluded_components'] = excluded
+        row['decision'] = 'Prefer a suitable complete page. If the chosen native page has the stated gap, review same-template components first, then compatible imports.'
+
+    alternatives = []
+    for ident, shortlists in groups.items():
+        outline = plan_outline(messages, shortlists)
+        covered = [p for p in outline['pages'] if p['proposed'] is not None]
+        reviewed = sum(bool(p['proposed'].get('template_semantics')) for p in covered)
+        matches = sum(any(tier(p['proposed'])) for p in covered)
+        source = entries[ident]['primary']['path'] if ident in entries else str(provided.get(ident, primary['path']))
+        alternatives.append({'template_id': ident, 'template_name': entries.get(ident, {}).get('name', Path(source).stem),
+                             'source_pptx': source,
+                             'fitting_pages': len(covered), 'semantic_matches': matches, 'reviewed_pages': reviewed, **outline})
+    alternatives.sort(key=lambda a: (-a['fitting_pages'], -a['semantic_matches'], -a['reviewed_pages'],
+                                     a['template_id'] != primary['sha256'], a['template_id']))
+    return {'schema': 'ppt-slidefit-template-pool.v1', 'primary_sha256': primary['sha256'],
+            'brief_sha256': w.sha(brief), 'matches': all_rows, 'base_options': alternatives,
+            'warnings': warnings, 'automatic_selection': False,
+            'policy': 'Each outline uses one native base. Components can supplement its measured gaps; inspect previews before binding.'}

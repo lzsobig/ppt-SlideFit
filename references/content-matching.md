@@ -74,7 +74,7 @@ python scripts/profile.py analysis/content-brief.json --evidence analysis/eviden
 
 `kind` 支持 `cover`、`section`、`points`、`comparison`、`steps`、`image-text`、`table`、`chart`。`id` 唯一，`source` 必填，`images` 为非负整数。`source` 是给复核者的材料定位，不是脚本已经验证材料真实性的证明。数字、单位、口径与引用必须保留。
 
-科研和路演 profile 还必须填写 `role`、`layout_family`、`layout_variant`、`narrative_job`、`expected_objects` 和 `design_commitments`。15 页以上至少八个不同 `layout_variant`；同一版式家族不连续超过三页。`general` profile 保持旧接口，不强制这些字段。
+科研和路演 profile 还必须填写 `role`、`layout_family`、`layout_variant`、`narrative_job`、`expected_objects` 和 `design_commitments`。数量和集中度提示用于回看整稿的实际读法。`general` profile 可按需使用这些字段。
 
 科研结果图表和表格必须有 `evidence_ids`；路演 evidence/traction 页必须有 `evidence_ids` 和 `so_what`。证据资产由 [科研模板模式](scientific-template.md) 的 evidence manifest 校验，哈希一致不等于科学含义已通过。
 

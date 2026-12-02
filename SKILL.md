@@ -15,6 +15,14 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 如果用户问正在用的是不是最新版，从源码运行 `python scripts/workbench.py doctor --against-install <实际加载的技能目录>`。安装清单通过只代表该副本与自己的清单一致。检查宿主实际加载路径，和源码比对后再答。
 
+## 按任务走最短路径
+
+- **快速替换**：按原页号和对象 ID 建填充计划，执行 `workbench.py apply`，用 `workbench.py deliver --slides <改动页>` 渲染并核对。这条路径适用于不增删页的普通局部换内容。
+- **整稿制作**：先串好每页论点、证据和转场。用 `workbench.py recommend` 看连续页面的组合，有多份模板或组件需求时加 `--pool`。看原页和证据图后再确认 storyboard、填充并运行 `workbench.py deliver`。详见 [整稿选页与多模板检索](references/page-planning.md#整稿选页与多模板检索)。
+- **局部精修**：确认用户最新底稿和授权页，按 [局部原生试排](references/verification.md#局部原生试排) 调整定位、字号或图框，用目标页的 PowerPoint 前后对比复测。需证明其他页一致时，按 [局部修订验收](references/verification.md) 跑整稿差异检查。
+
+多栏、分阶段或嵌套组的填充，在计划中绑定审阅过的区域再 apply。交付入口先生成逐页观察任务，实际看过渲染并记录后用同一命令带观察文件复验。[绑定与交付](references/verification.md#统一交付门禁)
+
 ## 先选工作 profile
 
 - 普通套模板、换文字和图片：`general`，沿用下面的默认流程。
@@ -52,9 +60,7 @@ python scripts/render_powerpoint.py sources/template.pptx -o validation/original
 
 ```text
 python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json -o exports/filled.pptx
-python scripts/render_powerpoint.py exports/filled.pptx -o validation/filled
-python scripts/workbench.py validate exports/filled.pptx -o validation/package.json
-python scripts/workbench.py readback exports/filled.pptx --template sources/template.pptx --plan analysis/fill-plan.json -o validation/readback.json
+python scripts/workbench.py deliver exports/filled.pptx --template sources/template.pptx --plan analysis/fill-plan.json -o validation/delivery
 ```
 
 输出必须用新路径。局部修订用 `--slides` 或 `--from-plan` 只渲染相关页，配 `--compare-dir` 看调整前后。用 `audit-deck` 找跨页对齐、字号层级和低密度构图问题，再按 [检查规范](references/verification.md) 全量渲染验收。
@@ -62,9 +68,9 @@ python scripts/workbench.py readback exports/filled.pptx --template sources/temp
 
 同一大稿反复修改，可用 `workbench.py workspace init/revise/publish` 追踪同一基稿的多轮修订。只有需要减小文件或受上传限额约束时才调用 `gc` 或 `export`，命令和边界见 [工作区与交付](references/workspace-delivery.md)。
 
-给回读传入重复的 `--stale-term`，扫描本次必须清除的旧项目名、数据表述和单位。逐页看 PowerPoint 渲染，检查文字槽位、标题换行、重叠、科研图可读性及内容疏密。发现问题先改文案、换框或换页并重渲染。已有审核区域标注时可用 `layout.py plan/check/apply` 定点调整。用户允许时按 [构图与视觉验收](references/composition-and-review.md) 适度调整字号和框。最多修两轮，再复验最终整稿并报告剩余问题。
+给 deliver 传入重复的 `--stale-term`，扫描本次必须清除的旧项目名、数据表述和单位。逐页看 PowerPoint 渲染，检查文字槽位、标题换行、重叠、科研图可读性及内容疏密。发现问题先改文案、换框或换页并重渲染。已有审核区域标注时可用 `layout.py plan/check/apply` 定点调整。用户允许时按 [构图与视觉验收](references/composition-and-review.md) 适度调整字号和框。最多修两轮，再复验最终整稿并报告剩余问题。
 
-按 [构图与视觉验收](references/composition-and-review.md) 执行最终逐页验收。用 PowerPoint 实测坐标定位遮挡及页眉页脚压线。局部调整拿不准时，比较保留原字号、局部改框与适度调字号的实测结果。合并同一论点被拆开的低密度页。连续三页及以上正文使用实质相同构图，或正文过稀、过满，判为不通过。对左右分半的双图正文页逐页检查是否确有对照价值及足够信息。
+把信息密度和投影可读性当作交付条件。先合并同一个论点被拆开的背景、方法或结果页，再排版。每页写清它增加了什么判断、实际展开了哪两项材料。一张主图可以讲充分，原图、图例、单位和关键解释要能同屏读懂。用 PowerPoint 实测正文、检查页眉页脚压线。反复套用图文对开，或只是左右换边，同样按实质构图复查。见 [构图与视觉验收](references/composition-and-review.md)。
 
 ## 怎样套模板
 
@@ -78,7 +84,7 @@ python scripts/workbench.py readback exports/filled.pptx --template sources/temp
 - 文字放不下：先精简冗余但保留事实；用户允许时可在保持整体构图和可读性的前提下适度调整字号与框大小，再考虑换原页或拆页。不为了塞下内容连续缩字，不堆密集小字，不默认挪动背景装饰。
 - 图片换内容、保留原框和效果。普通图片和带图片填充的原生矩形都可直接替换。照片可用裁剪填充与焦点；科研证据图用 `fit: contain` 保住图例和坐标，按图的阅读尺寸选择矩形框或换页。图片替换不能污染其他复用页上的同源图片。
 - 装饰不必强行全部使用。跨模板优先选风格相近的完整页，检查画幅、字体、主题、线条和圆角；不要将不同主题直接混成一页。
-- 确需跨模板借文字框、装饰、图片或组合对象时，使用 [对象导入](references/object-import.md) 的 pptx-automizer 暂存适配器。它只把兼容对象补进原稿，原有对象、动画和备注不通过该后端重建。主题继承不兼容、占位符和带动画的来源对象不自动导入，改用完整页复用。
+- 确需跨模板借文字框、装饰、图片或组合对象时，使用 [对象导入](references/object-import.md) 的暂存适配器。相同继承环境直接复用。独立写明字体和配色的原生组合可以走显式样式检查，必要时只调指定填充色。放到目标留白后用 PowerPoint 检查文字、色调、边界和既有对象。
 - 普通表格和受支持的原生图表可更新数据；不改行列结构。SmartArt、复杂组合图表、链接图片、特殊效果和空文字框的限制见填充接口；不要静默栅格化或擅自重画。
 - 标题、正文、关键数字、原生图表、表格、公式、标签、来源和页脚必须保持可编辑。论文原图、真实截图、照片和复杂非文字视觉可以是独立图片；不把整页图片当作正式内容页。
 - 不额外加载一整套从零设计/科研流程。公式密集时可使用已有科学工具准备公式，尽量匹配模板；需要新增公式对象时单独验证，不承诺图片公式可编辑。

@@ -83,3 +83,12 @@ table_edits 与 chart_edits 使用固定的上游结构，填在每个 slides �
 - `slides[].notes` 省略时保留原备注。非空字符串按输出页写入原生备注，空字符串清除对应页原备注。每个复制页独立。
 - 保留模板切换。当前页里的原生页内链接按最终页序重绑。旧目标被省略或复制时，用输出页的 `slide_links` 指定关系 ID 与最终页号，例如 `{"rId5": 3}`，用 `{"rId5": null}` 移除。无法唯一确定时填充会报出页号和关系 ID。
 - `workbench.py readback final.pptx --plan fill-plan.json --template template.pptx --stale-term "旧项目名" -o readback.json` 核对成稿与计划，并报告常见占位词及指定旧词的页码和对象 ID。回读与 PowerPoint 逐页视觉验收分别执行。
+## 多栏与组内对象的填充前置检查
+
+复杂页面先用 `layout.py analyze` 找到真实对象，再用 [布局标注](layout.md) 标出各栏目、原生对象 ID 和保护对象。将独立确认过的标注以 `binding_annotations: {"path":"regions.json","sha256":"..."}` 加进计划根节点，也可加进 storyboard 根节点。每张使用对应源页的计划页填写 `binding_review`，例如 `{"replacements:1":"method-title","replacements:2":"method-body","image_edits:1":"curve"}`。编辑列表按一开始编号。组内槽可在标注填 `shape_path`，记录从顶层组到目标的 ID 顺序。
+
+```text
+python scripts/workbench.py check-bindings sources/template.pptx analysis/fill-plan.json -o validation/bindings.json
+```
+
+apply 会重验来源、ID、重复目标及标注绑定。带标注的目标须与审阅过的栏目、对象类型、保护范围及幻灯片坐标一致。普通换字可走结构校验；复杂页的栏目语义需由实际看过原页的人或模型确认。

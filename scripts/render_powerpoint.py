@@ -10,6 +10,21 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+def font_runs(text):
+    """Summarize measured font sizes without storing presentation content."""
+    size = float(text.Font.Size)
+    if size > 0:
+        return [{'points': size, 'characters': len(text.Text.strip())}]
+    runs = text.Runs()
+    counts = {}
+    for index in range(1, int(runs.Count) + 1):
+        run = text.Runs(index, 1)
+        size = float(run.Font.Size)
+        if size > 0:
+            counts[size] = counts.get(size, 0) + len(run.Text.strip())
+    return [{'points': points, 'characters': count} for points, count in sorted(counts.items())]
+
+
 def inspect_shape(shape, slide, issues, metrics=None, parent_path=None):
     record=None
     try:
@@ -29,6 +44,11 @@ def inspect_shape(shape, slide, issues, metrics=None, parent_path=None):
             if record is not None:
                 record.update(text_bounds_status='available',text_bounds_points=dict(x=float(text.BoundLeft),y=float(text.BoundTop),cx=float(text.BoundWidth),cy=float(text.BoundHeight)),
                               available_text_size_points=dict(cx=float(shape.Width)-float(frame.MarginLeft)-float(frame.MarginRight),cy=available))
+                try:
+                    record['font_runs'] = font_runs(text)
+                    record['font_measurement'] = 'measured' if record['font_runs'] else 'no_resolved_runs'
+                except Exception:
+                    record['font_measurement'] = 'unavailable'
             if float(text.BoundHeight) > available + 2:
                 issues.append({'slide': slide, 'shape_id': shape.Id, 'kind': 'possible_text_overflow', 'text_height': float(text.BoundHeight), 'available_height': available})
             if float(text.BoundWidth) > float(shape.Width)-float(frame.MarginLeft)-float(frame.MarginRight)+2:

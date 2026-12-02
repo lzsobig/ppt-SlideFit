@@ -89,3 +89,15 @@ python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json 
 照片等普通图片沿用原框与裁切规则，crop_center 调整焦点。证据图通过 contain 在矩形框中等比完整显示。图例或子图太小就换原页或图片框。组内图片使用来源子对象 ID。
 
 执行前再次核对 storyboard、brief、证据、图片与填充计划哈希。未绑定文字会出残留检查警告；逐一确认标题、栏目、旧数据及图注，不把警告当通过。最后实际渲染整稿，看图片清晰度、裁切、文字关系和连续页面节奏，最多按原定位流程修两轮。script check 通过不等于视觉通过。
+## 整稿选页与多模板检索
+
+先确定每页要回答的问题、主证据和前后关系。`composition_pattern` 表达需要的阅读结构，`page_use` 匹配人工审核过的原页用途。复杂证据图可以指定 `min_picture_frame_pt: [宽, 高]` 初筛原图框，再查放映画面里的实际图例和坐标。连续比较确需同构时填写 `compare_series`。同一论点有多页时可用 `argument_id` 帮助定位可合并位置。
+
+```text
+python scripts/workbench.py recommend analysis/library.json --brief analysis/content-brief.json --page-catalog analysis/pages.json -o analysis/outline.json
+python scripts/workbench.py recommend analysis/library.json --brief analysis/content-brief.json --pool --template sources/secondary.pptx --components analysis/gaps.json -o analysis/pool.json
+```
+
+`independent` 是各页独立取首个可承载候选，`proposed` 会比较全稿相邻页面，只在适配程度相同的候选中降低连续同构。缺少可承载页就保留缺口。`findings` 提示可能合页、转场或视觉重复，仍需查看原页与实际产物。`storyboard.py draft --plan-global` 可把方案附进草稿，最终版式仍需填写 `source_slide` 和选择理由。
+
+`--pool` 缺省读取现有注册库，可跟自定义目录。`--template-id` 或 `--template` 可重复，限定供候选的注册模板或新增本地 PPTX。未标注原页以结构候选列出，需打开原稿确认。每个全稿组合维持一个原生底稿。先确认有合适整页，再把仍有缺口的页作为组件请求。`--components` 接收 [现有组件放置请求](registry.md#按内容检索整页和组件) 的数组，每项加 `message_id`。同一输出给出整页、不同模板的备选、可用组件、拒绝原因、兼容信息和来源哈希。

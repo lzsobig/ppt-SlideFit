@@ -21,10 +21,13 @@ PATTERNS = {
     'title-led': '标题或章节判断承担主要视觉',
     'native-data': '原生图表或表格承担主要论证',
 }
+VISUAL_FAMILIES = {'single-figure-analysis', 'paired-evidence', 'multi-evidence',
+                   'process', 'native-data', 'key-numbers', 'text-led'}
 REVIEW_CHECKS = ('focus_matches_plan', 'image_text_relationship', 'readable_at_projection',
                  'template_identity_preserved', 'no_tiny_body_text', 'evidence_complete', 'no_unintended_overlap')
 GUIDE_CLEARANCE_PT = 5
 MAX_GUIDE_MOVE_PT = 18
+PROJECTION_BODY_PT_AT_540 = 16
 
 
 def nonempty(v):
@@ -56,6 +59,8 @@ def catalog(analysis, previews, labels, output):
             raise ValueError('Unknown composition pattern')
         if not nonempty(label.get('purpose')) or not nonempty(label.get('review_note')):
             raise ValueError('Reviewed pages need purpose and visual review note')
+        if 'layout_group' in label and not nonempty(label['layout_group']):
+            raise ValueError('Reviewed layout_group must be a nonempty string')
         uses = label.get('uses', [])
         if not isinstance(uses, list) or any(not nonempty(use) for use in uses) or len(set(uses)) != len(uses):
             raise ValueError('Page uses must be distinct nonempty labels')
@@ -194,9 +199,19 @@ def geometry_report(render, source=None):
     guides = template_guides(source, render['canvas_emu'], by_slide) if source is not None and 'canvas_emu' in render else {}
     candidates = []
     guide_issues = []
+    small_text = []
+    height = render.get('canvas_emu', {}).get('height', 6858000) / 12700
+    floor = round(PROJECTION_BODY_PT_AT_540 * height / 540, 1)
     for number, objects in by_slide.items():
         texts = [o for o in objects if o['text_bounds_status'] == 'available']
         guide_issues.extend(guide_findings(number, texts, guides.get(number, [])))
+        for obj in texts:
+            y = obj['text_bounds_points']['y']
+            small = [r for r in obj.get('font_runs', []) if 0 < r['points'] < floor]
+            if height * .16 <= y < height * .91 and sum(r['characters'] for r in small) >= 8:
+                small_text.append({'slide': number, 'kind': 'small_projected_text',
+                                   'shape_id': obj['shape_id'], 'minimum_points': round(min(r['points'] for r in small), 1),
+                                   'reference_floor_points': floor})
         media = [o for o in objects if o['type'] in (11, 13, 19)]
         pairs = [(a, b, 'text_text') for a, b in combinations(texts, 2)]
         pairs.extend((a, b, 'text_media') for a in texts for b in media if a['shape_id'] != b['shape_id'])
@@ -220,6 +235,7 @@ def geometry_report(render, source=None):
     return {'source_sha256': render['source_sha256'], 'slides': render['slides'],
             'rendered_slides': render.get('rendered_slides', list(range(1, render['slides'] + 1))),
             'overlap_candidates': candidates, 'guide_clearance_issues': guide_issues,
+            'small_text_candidates': small_text,
             'unverified_text_coordinates': unverified,
             'powerpoint_flags': [i for i in render.get('issues', []) if i['kind'] == 'possible_text_overflow'],
             'visual_review_required': True}
@@ -321,11 +337,48 @@ def rhythm_issues(pages):
                     issues.append({'slide': page['slide'], 'kind': 'overloaded_content'})
         if key != last_key or key is None:
             if len(run) >= 3:
-                issues.append({'slides': run, 'kind': 'repeated_layout', 'layout_group': last_key})
+                rationale = run[0].get('series_rationale')
+                aligned_series = (nonempty(rationale) and all(
+                    p.get('series_rationale') == rationale
+                    and p['density'] == 'appropriate' for p in run))
+                if not aligned_series:
+                    issues.append({'slides': [p['slide'] for p in run], 'kind': 'repeated_layout', 'layout_group': last_key})
             run = []
         if key is not None:
-            run.append(page['slide'])
+            run.append(page)
         last_key = key
+    issues.extend(concentrated_rhythm(pages))
+    return issues
+
+
+def concentrated_rhythm(pages):
+    """Catch visually equivalent body pages even when interleaved or mirrored."""
+    body = []
+    emitted, issues = set(), []
+    for page in sorted(pages, key=lambda row: row['slide']):
+        if page.get('page_kind') != 'content':
+            body.clear()
+            continue
+        body.append(page)
+        window = body[-5:]
+        if len(window) < 5:
+            continue
+        families = {}
+        for member in window:
+            label = member.get('visual_family')
+            if nonempty(label):
+                families.setdefault(label.strip().casefold(), []).append(member)
+        for label, members in families.items():
+            if len(members) < 3:
+                continue
+            ids = tuple(member['slide'] for member in members)
+            if ids in emitted:
+                continue
+            emitted.add(ids)
+            reason = members[0].get('series_rationale')
+            if not nonempty(reason) or any(m.get('series_rationale') != reason or m.get('density') != 'appropriate'
+                                          for m in members):
+                issues.append({'kind': 'concentrated_visual_family', 'slides': list(ids), 'layout_group': label})
     return issues
 
 
@@ -334,6 +387,8 @@ REVISION_ACTIONS = {
     'low_density_two_half_images': '核对两图是否真需并排比较。可合并时合页，仍需双图时共用图例并放大证据。',
     'overloaded_content': '保留主结论和主证据，压缩重复说明或把次要信息转到附录，再换框或换页。',
     'repeated_layout': '核对这些页是否共享同尺度或读法。其他内容调整主图、图文比例或阅读顺序。',
+    'concentrated_visual_family': '检查间隔复用或镜像后仍同构的几页。优先把相同论点和证据合页，换成真正适合内容的阅读方式。',
+    'small_projected_text': '在实际放映画面查看小字。先提炼文字或换框，正文不要缩成注脚。',
     'text_text': '检查两个文本的可见边界，精简重叠文字或调整原框位置。',
     'text_media': '保护主图可读范围，把相交文字移到图外或换用适配原页。',
     'possible_text_overflow': '查看实际渲染，先精简换行或换框，仍有需要再局部调整字号。',
@@ -342,7 +397,7 @@ REVISION_ACTIONS = {
 
 
 def revision_actions(issues, geometry):
-    findings = [*issues, *geometry['overlap_candidates'], *geometry['powerpoint_flags']]
+    findings = [*issues, *geometry['overlap_candidates'], *geometry['powerpoint_flags'], *geometry.get('small_text_candidates', [])]
     result = []
     for issue in findings:
         action = REVISION_ACTIONS.get(issue['kind'])
