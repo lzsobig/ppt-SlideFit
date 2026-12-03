@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 from workbench import NS, finite_number, read_json, sha, write_json, xml
 from template_fill_pptx.checker import _geometry_capacity_width, _visual_width
@@ -13,6 +14,60 @@ DEFAULT_COMPOSITIONS = {
     'cover': 'title-led', 'section': 'title-led', 'comparison': 'equal-comparison',
     'image-text': 'hero-explanation', 'table': 'native-data', 'chart': 'native-data',
 }
+ACKNOWLEDGEMENT_LINE = re.compile(
+    r'^\s*(?:谢谢(?:大家|各位(?:老师)?)?|感谢(?:聆听|观看|各位老师)|thank(?:s| you)(?: for listening)?|q\s*&\s*a)'
+    r'[\s!！.。]*$', re.IGNORECASE | re.MULTILINE,
+)
+
+
+def native_page_type(candidate):
+    semantics = candidate.get('template_semantics') or {}
+    reviewed_role = semantics.get('page_role')
+    return f'{reviewed_role}_candidate' if reviewed_role else candidate.get('page_type')
+
+
+def has_body(message):
+    return bool(message.get('points') or message.get('body') or message.get('images')
+                or message['kind'] in ('table', 'chart', 'image-text'))
+
+
+def page_role_issue(message, candidate):
+    """Return a shared rejection reason for native pages used in a pool."""
+    role, kind = message.get('role'), message['kind']
+    native = native_page_type(candidate)
+    pattern = (candidate.get('template_semantics') or {}).get('pattern')
+    if kind == 'cover' or role == 'cover':
+        forbidden = ('ending_candidate', 'toc_candidate')
+    elif role == 'closing':
+        forbidden = ('cover_candidate', 'toc_candidate')
+        if (native == 'ending_candidate' and has_body(message)
+                and not (candidate.get('page_use_match') or candidate.get('composition_match'))
+                and ACKNOWLEDGEMENT_LINE.search(candidate.get('source_summary') or '')):
+            return 'acknowledgement_page_for_substantive_closing'
+    elif kind == 'section' or role == 'section':
+        forbidden = ('cover_candidate', 'ending_candidate', 'toc_candidate')
+    else:
+        forbidden = ('cover_candidate', 'ending_candidate', 'toc_candidate')
+        if pattern == 'title-led' and role != 'appendix':
+            return 'title_led_page_for_body'
+    if native in forbidden:
+        return f'page_role_mismatch:{native}'
+    return None
+
+
+def page_priority(message, candidate, target=None):
+    """Sort feasible pages by reviewed purpose, composition and estimated fit."""
+    role, kind = message.get('role'), message['kind']
+    desired = None
+    if kind == 'cover' or role == 'cover':
+        desired = 'cover_candidate'
+    elif role == 'closing' and not has_body(message):
+        desired = 'ending_candidate'
+    elif kind == 'section' or role == 'section':
+        desired = 'chapter_candidate'
+    return (candidate.get('page_use_match') is not True, candidate.get('composition_match') is not True,
+            bool(desired and native_page_type(candidate) != desired),
+            -candidate.get('score', 0), candidate.get('source_sha256') != target)
 
 
 def composition_pattern(message):

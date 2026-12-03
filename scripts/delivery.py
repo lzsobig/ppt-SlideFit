@@ -91,6 +91,7 @@ def read_reflow(source, template, plan, hashes, stale_terms):
 
 
 def read_import(source, plan, plan_path, hashes, stale_terms):
+    from component_style import FILL_RGB
     from import_objects import apply_fill_colors, import_text, visual_signature
 
     receipt_path = source.with_suffix('.imports.json')
@@ -125,11 +126,16 @@ def read_import(source, plan, plan_path, hashes, stale_terms):
         import_text(native_object, item, origin, donor)
         if native_object.xpath('.//a:t/text()', namespaces=w.NS) != matches[0].xpath('.//a:t/text()', namespaces=w.NS):
             issues.append({'kind': 'imported_text_mismatch', 'slide': slide})
+        apply_fill_colors(native_object, item)
         if item.get('style_policy') == 'explicit_native':
-            apply_fill_colors(native_object, item)
             w.translate_object(native_object, package, item['position_emu'])
             if visual_signature(native_object) != visual_signature(matches[0]):
                 issues.append({'kind': 'imported_explicit_geometry_or_style_mismatch', 'slide': slide})
+        elif item.get('fill_colors'):
+            expected = [color.get('val') for color in native_object.xpath(FILL_RGB, namespaces=w.NS)]
+            actual = [color.get('val') for color in matches[0].xpath(FILL_RGB, namespaces=w.NS)]
+            if expected != actual:
+                issues.append({'kind': 'imported_fill_mapping_mismatch', 'slide': slide})
     for ref in refs:
         root = w.xml(package[ref.part_name])
         issues.extend(dict(issue, page=ref.index) for issue in native.stale_hits(root, stale_terms, True))

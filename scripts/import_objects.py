@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from lxml import etree as X
+from component_style import FILL_RGB, RGB, compatibility, explicit_style
 from workbench import (A, CT, NS, P, R, REL, dump_xml, entries, fingerprint, objects,
                        read_json, refs, rels_name, replace_text, resolve,
                        save_package, sha, target_object, translate_object, validate, write_json, xml)
@@ -112,20 +113,36 @@ def apply_fill_colors(node, item):
     colors = item.get('fill_colors', {})
     if not colors:
         return
-    if item.get('style_policy') != 'explicit_native' or not isinstance(colors, dict) or any(
-            not isinstance(v, str) or not re.fullmatch('[A-Fa-f0-9]{6}', v) for pair in colors.items() for v in pair):
-        raise ValueError('fill_colors needs explicit native import and six-digit RGB mappings')
+    if X.QName(node).localname not in {'sp', 'grpSp'} or not isinstance(colors, dict) or any(
+            not isinstance(v, str) or not RGB.fullmatch(v) for pair in colors.items() for v in pair):
+        raise ValueError('fill_colors needs native shapes and six-digit RGB mappings')
     mapping = {key.upper(): value.upper() for key, value in colors.items()}
     if len(mapping) != len(colors):
         raise ValueError('Repeated source colors in fill_colors')
     found = set()
-    for value in node.xpath('.//p:spPr/a:solidFill/a:srgbClr | .//p:spPr/a:gradFill/a:gsLst/a:gs/a:srgbClr', namespaces=NS):
+    for value in node.xpath(FILL_RGB, namespaces=NS):
         old = value.get('val').upper()
         if old in mapping:
             value.set('val', mapping[old])
             found.add(old)
     if found != set(mapping):
         raise ValueError('Fill palette contains a color absent from the selected shape fills')
+
+
+def check_component_style(donor, destroot, item, data, original_refs):
+    variant = copy.deepcopy(donor)
+    apply_fill_colors(variant, item)
+    report = compatibility(explicit_style(donor), explicit_style(variant), data, destroot, original_refs)
+    approval = item.get('style_review')
+    if approval is not None and (not isinstance(approval, str) or not approval.strip()):
+        raise ValueError('style_review must explain why the distinct accent is appropriate')
+    if report['status'] == 'accent_conflict':
+        if not approval:
+            raise ValueError(
+                f"Component accent {report['imported_explicit_style']['fill_rgb']} conflicts with target "
+                f"{report['target_fill_rgb']}; map fill_colors or document a deliberate accent in style_review")
+        report.update(status='accent_approved', approval=approval.strip())
+    return report
 
 
 def physical_number(part):
@@ -229,6 +246,7 @@ def import_objects(target, plan_path, output):
             source_name = donor.xpath('./*/p:cNvPr/@name', namespaces=NS)[0]
             if sum(n == source_name for n in source_root.xpath('//p:cNvPr/@name', namespaces=NS)) != 1:
                 raise ValueError('Donor shape name is not unique; use another object or rename a copy explicitly')
+            style_report = check_component_style(donor, xml(original[destpart]), item, original, original_refs)
             # Staging receives the current target state, but only the imported object
             # is copied back. Existing target objects/notes/timing never come from this stage.
             current = tmp / f'target-{index}.pptx'; save_package(current, data)
@@ -312,7 +330,7 @@ def import_objects(target, plan_path, output):
             data[destpart], data[rels_name(destpart)] = dump_xml(destroot), dump_xml(destrels)
             audit.append({'from_pptx': str(source), 'source_sha256': sha(source), 'source_slide': source_slide,
                           'source_shape_id': str(item['shape_id']), 'destination_slide': destination_slide,
-                          'style_policy': policy, 'fill_colors': item.get('fill_colors', {}),
+                          'style_policy': policy, 'fill_colors': item.get('fill_colors', {}), 'style_compatibility': style_report,
                           'imported_name': marker, 'purpose': item.get('purpose'), 'geometry': 'translated at native size' if placement else 'original coordinates retained',
                           **({'placed_box': placement} if placement else {})})
         data['[Content_Types].xml'] = dump_xml(types)

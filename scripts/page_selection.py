@@ -2,7 +2,7 @@
 from pathlib import Path
 
 import workbench as w
-from recommend import recommend, score_slide
+from recommend import page_priority, page_role_issue, recommend, score_slide
 
 
 def tier(candidate):
@@ -18,23 +18,15 @@ def group(candidate):
     return f"unreviewed:{candidate['source_sha256']}:{candidate['source_slide']}"
 
 
-def fits_page_role(message, candidate):
-    role = message.get('role')
-    kind = message['kind']
-    native = candidate.get('page_type')
-    sem = candidate.get('template_semantics') or {}
-    if kind == 'cover':
-        return native != 'ending_candidate'
-    if role in ('closing', 'appendix') or kind == 'section':
-        return native != 'cover_candidate'
-    return native not in ('cover_candidate', 'ending_candidate', 'toc_candidate') and sem.get('pattern') != 'title-led'
+def eligible_pages(message, candidates):
+    return [c for c in candidates if c['estimated_fit'] and not page_role_issue(message, c)]
 
 
 def sequence(messages, shortlists):
     """Choose from equally suitable semantic tiers and penalize prolonged repetition."""
     states = {(None, 0): (0., [])}
     for message, candidates in zip(messages, shortlists):
-        eligible = [c for c in candidates if c['estimated_fit'] and fits_page_role(message, c)]
+        eligible = sorted(eligible_pages(message, candidates), key=lambda c: page_priority(message, c))
         if eligible:
             # Changing a confirmed purpose or composition to gain variety can
             # defeat the argument on the page. Keep the best available tier.
@@ -102,8 +94,9 @@ def plan_outline(messages, shortlists):
                      'narrative': message.get('narrative'), 'independent': old, 'proposed': new,
                      'reason': ('no_structurally_fitting_candidate' if new is None else
                                 'best_fitting_page' if old == new else
-                                'independent_page_has_wrong_role' if old and not fits_page_role(message, old) else
-                                'same_semantic_tier_with_less_repetition')})
+                                'independent_page_has_wrong_role' if old and page_role_issue(message, old) else
+                                'stronger_semantic_fit' if old and tier(new) > tier(old) else
+                                'higher_fit_or_less_repetition')})
     return {'pages': rows, 'baseline_findings': outline_findings(messages, baseline),
             'findings': outline_findings(messages, planned), 'automatic_selection': False}
 
@@ -137,7 +130,7 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
     all_rows = []
     for message, match in zip(messages, base['matches']):
         own = match['primary_candidates']
-        reviewed = page_matches(message, entries, primary['sha256'])
+        reviewed = page_matches(message, entries, primary['sha256'], include_role_exclusions=True)
         others = [candidate for candidate in reviewed if candidate['template_id'] != primary['sha256']]
         for ident, template in raw.items():
             candidates = [score_slide(message, slide) for slide in template['slides']]
@@ -151,10 +144,19 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
         own = [dict(candidate, **{k: v for k, v in own_reviewed.get(candidate['source_slide'], {}).items()
                                   if k not in candidate}) for candidate in own]
         options = [{**c, 'strategy': 'whole_page'} for c in [*own, *others]]
-        all_rows.append({'message_id': message['id'], 'candidates': [c for c in options if c['estimated_fit']][:3],
-                         'library_pages': [c for c in options if c['source_sha256'] != primary['sha256']][:3],
-                         'excluded_base_pages': [{'source_slide': c['source_slide'], 'issues': c['issues']}
-                                                 for c in own if not c['estimated_fit']][:3]})
+        eligible = sorted(eligible_pages(message, options), key=lambda c: page_priority(message, c, primary['sha256']))
+        excluded = [(c, page_role_issue(message, c)) for c in options]
+        wrong_role = [{'source_slide': c['source_slide'], 'source_sha256': c['source_sha256'], 'issues': [issue]}
+                      for c, issue in excluded if issue]
+        all_rows.append({'message_id': message['id'], 'candidates': eligible[:3],
+                         'primary_pages': [c for c in eligible if c['source_sha256'] == primary['sha256']][:3],
+                         'library_pages': [c for c in eligible if c['source_sha256'] != primary['sha256']][:3],
+                         'excluded_role_pages': wrong_role,
+                         'excluded_base_pages': [{'source_slide': c['source_slide'],
+                                                  'issues': [*c['issues'], *([issue] if issue else [])]}
+                                                 for c, issue in excluded if
+                                                 c['source_sha256'] == primary['sha256'] and
+                                                 (issue or not c['estimated_fit'])][:3]})
         by_template = {primary['sha256']: own}
         for candidate in others:
             by_template.setdefault(candidate['template_id'], []).append(candidate)
@@ -183,7 +185,7 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
         row['placement_request'] = request
         row['candidates'].extend({**c, 'strategy': 'supplement_page', 'reason': request['purpose']} for c in matched)
         row['excluded_components'] = excluded
-        row['decision'] = 'Prefer a suitable complete page. If the chosen native page has the stated gap, review same-template components first, then compatible imports.'
+        row['decision'] = 'Keep a suitable complete page. For a measured gap, compare the ranked components by purpose, native size and style, favoring the same deck when equivalent.'
 
     alternatives = []
     for ident, shortlists in groups.items():
@@ -191,11 +193,14 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
         covered = [p for p in outline['pages'] if p['proposed'] is not None]
         reviewed = sum(bool(p['proposed'].get('template_semantics')) for p in covered)
         matches = sum(any(tier(p['proposed'])) for p in covered)
+        purpose_matches = sum(tier(p['proposed'])[0] for p in covered)
+        composition_matches = sum(tier(p['proposed'])[1] for p in covered)
         source = entries[ident]['primary']['path'] if ident in entries else str(provided.get(ident, primary['path']))
         alternatives.append({'template_id': ident, 'template_name': entries.get(ident, {}).get('name', Path(source).stem),
                              'source_pptx': source,
-                             'fitting_pages': len(covered), 'semantic_matches': matches, 'reviewed_pages': reviewed, **outline})
-    alternatives.sort(key=lambda a: (-a['fitting_pages'], -a['semantic_matches'], -a['reviewed_pages'],
+                             'fitting_pages': len(covered), 'semantic_matches': matches, 'purpose_matches': purpose_matches,
+                             'composition_matches': composition_matches, 'reviewed_pages': reviewed, **outline})
+    alternatives.sort(key=lambda a: (-a['fitting_pages'], -a['purpose_matches'], -a['composition_matches'], -a['reviewed_pages'],
                                      a['template_id'] != primary['sha256'], a['template_id']))
     return {'schema': 'ppt-slidefit-template-pool.v1', 'primary_sha256': primary['sha256'],
             'brief_sha256': w.sha(brief), 'matches': all_rows, 'base_options': alternatives,

@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from workbench import A, NS, P, analyze, entries, refs, save_package, sha, write_json, xml, dump_xml
+from delivery import read_import
 from import_objects import import_objects
 from recommend import recommend
 from test_workbench import make_template
@@ -36,11 +37,32 @@ def run(folder):
         {'from_pptx': str(donor), 'source_sha256': sha(donor), 'source_slide': 3, 'shape_id': group_id, 'destination_slide': 2, 'purpose': '组合文字与图片保持可编辑'},
     ]}
     plan_path = folder / 'object-plan.json'; write_json(plan_path, plan)
+    unmapped = folder / 'unmapped-accent.pptx'
+    try:
+        import_objects(primary, plan_path, unmapped)
+    except ValueError as exc:
+        assert 'conflicts with target' in str(exc)
+        assert not unmapped.exists()
+    else:
+        raise AssertionError('An unexplained donor accent passed')
+    allowed = copy.deepcopy(plan)
+    allowed['imports'][0]['style_review'] = 'Intentional second accent identifies a separate evidence source.'
+    write_json(folder / 'approved-accent.json', allowed)
+    approved = import_objects(primary, folder / 'approved-accent.json', folder / 'approved-accent.pptx')
+    assert approved['imports'][0]['style_compatibility']['status'] == 'accent_approved'
+    plan['imports'][0]['fill_colors'] = {'824A64': '163A55'}
+    write_json(plan_path, plan)
     output = folder / 'imported.pptx'; report = import_objects(primary, plan_path, output)
     result = Presentation(output)
     assert len(result.slides) == len(Presentation(primary).slides)
     assert result.slides[1].shapes[-2].text == '另一份模板的原标签'
-    assert result.slides[1].shapes[-2].fill.fore_color.rgb == RGBColor.from_string('824A64')
+    assert result.slides[1].shapes[-2].fill.fore_color.rgb == RGBColor.from_string('163A55')
+    style = report['imports'][0]['style_compatibility']
+    assert style['donor_explicit_style']['fill_rgb'] == ['824A64']
+    assert style['imported_explicit_style']['fill_rgb'] == ['163A55']
+    hashes = {'source_sha256': sha(output), 'template_sha256': sha(primary), 'plan_sha256': sha(plan_path)}
+    readback, bound, _ = read_import(output, plan, plan_path, hashes, [])
+    assert bound and readback['passed'], readback
     imported_group = result.slides[1].shapes[-1]
     assert imported_group.shapes[0].text == '复用原生 组合对象'
     assert imported_group.shapes[0].text_frame.paragraphs[0].runs[1].font.bold
@@ -50,7 +72,7 @@ def run(folder):
     for name, payload in original.items():
         if name not in changed_parts: assert changed[name] == payload, f'Unrelated target part modified: {name}'
     assert all(sha(p) == h for p, h in original_hashes.items()), 'Input modified'
-    negative = []
+    negative = ['unexplained_accent']
     for label in ['stale_target', 'stale_donor', 'animated_donor', 'existing_output']:
         bad = copy.deepcopy(plan)
         if label == 'stale_target': bad['source_sha256'] = '0' * 64
@@ -135,7 +157,8 @@ def run(folder):
     except ValueError: negative.append('invalid_profile_type')
     else: raise AssertionError('Non-string profile accepted')
     summary = {'passed': True, 'backend': report['backend'], 'negative_cases': negative, 'output': str(output),
-               'checks': ['cross-template label retains source color', 'editable group rich text', 'group image byte identity',
+               'checks': ['explicit fill mapping verified by readback', 'documented accent retained',
+                          'editable group rich text', 'group image byte identity',
                           'all unrelated target parts byte-identical', 'original input hashes unchanged',
                           'animated donor refusal', 'theme incompatibility refusal', 'primary-first content layout shortlist',
                           'profile and evidence metadata pass through the shortlist',

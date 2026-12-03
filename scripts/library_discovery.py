@@ -5,9 +5,10 @@ from pathlib import Path
 import components as atlas
 import registry as reg
 import workbench as w
+from component_style import compatibility, explicit_style
 from import_objects import check_inheritance, explicit_native_component, physical_number
 from layout import place_component, placement_region
-from recommend import KINDS, composition_pattern, load_primary, score_slide
+from recommend import KINDS, composition_pattern, load_primary, page_priority, page_role_issue, score_slide
 
 
 def local_entries(library, only=None):
@@ -39,7 +40,7 @@ def source_preview(loaded, slide):
     return str(reg.cache_file(loaded['root'], asset)) if asset in loaded['manifest']['files'] else None
 
 
-def page_matches(message, entries, target=None):
+def page_matches(message, entries, target=None, *, include_role_exclusions=False):
     pattern = composition_pattern(message)
     candidates = []
     for ident, entry in entries.items():
@@ -53,9 +54,6 @@ def page_matches(message, entries, target=None):
             candidate = score_slide(message, entry['primary']['slides'][page['slide'] - 1])
             if not candidate['estimated_fit']:
                 continue
-            score = (fits_purpose, fits_pattern, candidate['score'])
-            if message['kind'] not in ('cover', 'section') and sem['pattern'] == 'title-led':
-                continue
             if purpose and not (fits_purpose or fits_pattern):
                 continue
             preview = source_preview(entry['loaded'], page['slide'])
@@ -67,17 +65,38 @@ def page_matches(message, entries, target=None):
                              registry_revision=entry['loaded']['revision'], template_semantics=sem,
                              page_use_match=fits_purpose, composition_match=fits_pattern,
                              reason=sem['purpose'], scope='same_template' if ident == target else 'library')
+            if not include_role_exclusions and page_role_issue(message, candidate):
+                continue
             # A grouped donor copy keeps the same page design as its original.
-            candidates.append((candidate, score, entry['design_source'], ident != entry['design_source']))
-    candidates.sort(key=lambda x: (x[0]['template_id'] != target, not x[1][0], not x[1][1],
-                                  -x[1][2], x[3], x[0]['template_id'], x[0]['source_slide']))
+            candidates.append((candidate, entry['design_source'], ident != entry['design_source']))
+    candidates.sort(key=lambda x: (bool(page_role_issue(message, x[0])), *page_priority(message, x[0], target),
+                                  x[2], x[0]['template_id'], x[0]['source_slide']))
     seen, result = set(), []
-    for row, _, source, _ in candidates:
+    for row, source, _ in candidates:
         key = source, row['source_slide']
         if key not in seen:
             seen.add(key)
             result.append(row)
     return result
+
+
+def component_fit(record, request_terms, box, preferred_size):
+    """Expose the reviewed cues behind the rank. Size is measured at native scale."""
+    labels = {tag.strip().casefold() for tag in record['tags']}
+    name = record['name'].strip().casefold()
+    usage = record.get('use_when', '').casefold()
+    matched = [term for term in request_terms if term in labels or term in name or term in usage]
+    size = [box['cx'] / 12700, box['cy'] / 12700]
+    error = sum(abs(actual / wanted - 1) for actual, wanted in zip(size, preferred_size)) if preferred_size else None
+    return {'matched_purpose_terms': matched, 'native_size_pt': [round(value, 2) for value in size],
+            'preferred_size_error': round(error, 6) if error is not None else None}
+
+
+def component_priority(candidate):
+    fit = candidate['selection_fit']
+    conflict = candidate.get('style_compatibility', {}).get('status') == 'accent_conflict'
+    return (conflict, -len(fit['matched_purpose_terms']), fit['preferred_size_error'] or 0,
+            candidate['scope'] != 'same_template', candidate['plan_hint'].get('style_policy') == 'explicit_native')
 
 
 def component_matches(request, entries, target):
@@ -97,8 +116,18 @@ def component_matches(request, entries, target):
     if not isinstance(roles, list) or any(not isinstance(r, str) or r not in reg.ROLES for r in roles):
         raise ValueError('Unknown editable slot role')
     dest_ref = refs[dest - 1]
+    dest_root = w.xml(package[dest_ref.part_name])
     ids = request.get('protect_shape_ids', [])
     region, protected = placement_region(package, dest_ref, request.get('region_pt'), ids)
+    terms = request.get('purpose_tags', [request['purpose']])
+    if not isinstance(terms, list) or any(not isinstance(term, str) or not term.strip() for term in terms):
+        raise ValueError('purpose_tags must contain nonempty text')
+    terms = list(dict.fromkeys(term.strip().casefold() for term in terms))
+    preferred = request.get('preferred_size_pt')
+    if 'preferred_size_pt' in request and (not isinstance(preferred, list) or len(preferred) != 2 or any(
+            not w.finite_number(value) or not 0 < value <= available / 12700
+            for value, available in zip(preferred, region[2:]))):
+        raise ValueError('preferred_size_pt must fit inside region_pt')
     candidates, excluded = [], []
     if type(request.get('allow_explicit_native', False)) is not bool:
         raise ValueError('allow_explicit_native must be a boolean')
@@ -116,6 +145,7 @@ def component_matches(request, entries, target):
             slots = [s for s in record['slots'] if not s['static']]
             available = [s['role'] for s in slots]
             policy = 'inheritance'
+            style = None
             try:
                 if any(roles.count(role) > available.count(role) for role in set(roles)):
                     raise ValueError('missing_editable_slot_roles')
@@ -141,6 +171,8 @@ def component_matches(request, entries, target):
                         raise ValueError('donor_shape_name_not_unique')
                     if any(s['kind'] != 'text' or policy != 'explicit_native' and s['shape_id'] != record['shape_id'] for s in slots):
                         raise ValueError('registered_cross_template_import_supports_top_level_text_slots_only')
+                    donor_style = explicit_style(node)
+                    style = compatibility(donor_style, donor_style, package, dest_root, refs)
             except (ValueError, KeyError) as exc:
                 excluded.append({'template_id': ident, 'component_id': record['component_id'],
                                  'source_slide': page, 'name': record['name'], 'reason': str(exc),
@@ -160,8 +192,10 @@ def component_matches(request, entries, target):
             candidates.append(dict(template_id=ident, source_sha256=ident, template_name=entry['name'],
                                    component_id=record['component_id'], name=record['name'], source_slide=page,
                                    scope='same_template' if ident == target else 'compatible_import',
+                                   selection_fit=component_fit(record, terms, box, preferred),
                                    cross_template_allowed=ident != target,
                                    compatibility_review=['Check rendered type, paint, stroke and relationship to the target evidence'],
+                                   **({'style_compatibility': style} if style else {}),
                                    preview=str(reg.cache_file(donor['root'], crop)) if crop in donor['manifest']['files'] else None,
                                    source_page_preview=source_preview(donor, page),
                                    editable_slots=[{k: s[k] for k in ('slot_id', 'role', 'name', 'source_visual_units') if k in s}
@@ -169,6 +203,7 @@ def component_matches(request, entries, target):
                                    parameter_schema=record['parameters'], plan_hint=hint,
                                    registry_revision=donor['revision'], registry_sha256=donor['registry_sha256'],
                                    **{k: record[k] for k in ('use_when', 'avoid_when') if k in record}))
+    candidates.sort(key=component_priority)
     return candidates[:3], excluded
 
 

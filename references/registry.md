@@ -68,7 +68,7 @@ schema 返回 registry_sha256、实际组件 ID、全部槽位描述及 paramete
 
 ## 按内容检索整页和组件
 
-用 `python scripts/registry.py discover analysis/request.json` 查询已审阅的本地原页。输入需要 `purpose` 和 `material_source`，可指定 `target_template_id` 优先查当前稿。
+用 `python scripts/registry.py discover analysis/request.json` 查询已审阅的本地原页。输入需要 `purpose` 和 `material_source`。可指定 `target_template_id`，用途、构图和容量相当时优先当前稿。
 
 ```json
 {
@@ -87,7 +87,7 @@ schema 返回 registry_sha256、实际组件 ID、全部槽位描述及 paramete
 
 没有指定底稿时，可用 `pages` 数组提供多个内容需求。输出按需求列原页候选，`template_families` 给出各家族覆盖的页需求序号。图片、原生表格、图表分别用现有 recommend 的 `kind` 和 `images` 表达。同一份原稿的供体副本可通过库根目录 `template-labels.json` 关联，用完整模板哈希作为键，值可包含 `name`、`family`、`design_source` 和 `purpose`。新入库模板没有该文件记录时仍能按原文件名和已审阅的用途检索。
 
-补局部时，另外提供下文的 `destination_slide`、`content_shape`、`item_count`、`slot_roles`、`region_pt` 和 `protect_shape_ids`。在候选中先看同稿组件，再看兼容来源。`excluded` 说明限制及可回看的原页。每个候选包含源模板、注册修订、可编辑 schema 和预览。发现不同主题、画幅、嵌入字体或复杂依赖时，优先看原稿整页或找同稿替代组件。
+补局部时，另外提供 `destination_slide`、`content_shape`、`item_count`、`slot_roles`、`region_pt` 和 `protect_shape_ids`。需要区分同类别的用途时，可填写 `purpose_tags`，例如「先后步骤」「关键指标」，匹配已审核的标签、名称或 `use_when`。可用 `preferred_size_pt: [宽, 高]` 指出理想的显示尺寸，实际放置仍保留原生大小。候选先通过槽位、原生尺寸和保护对象检查，再按强调色冲突、用途命中和理想尺寸排序，条件相当时同稿优先。`selection_fit` 会说明匹配到的词和实际尺寸，`excluded` 给出不能放置的原因。最终看原页和试排，核对阅读顺序、正文和图表可读性。
 
 ### 接入 storyboard 与跨模板试填
 

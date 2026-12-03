@@ -10,6 +10,7 @@ from test_workbench import make_template
 import import_objects
 import library_discovery
 import media_assets
+import page_selection
 import page_design
 import registry
 import storyboard
@@ -31,7 +32,7 @@ class LibraryDiscoveryTests(unittest.TestCase):
                         'region_pt': [480, 400, 370, 70],
                         'protect_shape_ids': [self.ids['title'], self.ids['picture']]}
 
-    def register(self, source, ids):
+    def register(self, source, ids, *, page_use='方法说明', component_tags=()):
         preview = self.root / f'{source.stem}-previews'
         preview.mkdir()
         for i in range(1, 4):
@@ -45,11 +46,12 @@ class LibraryDiscoveryTests(unittest.TestCase):
                              'slide_images': {p.name: w.sha(p) for p in preview.glob('*.png')}})
         pages = preview / 'pages.json'
         w.write_json(pages, {'source_sha256': source_hash, 'render_report_sha256': w.sha(report), 'pages': [
-            {'slide': 1, 'pattern': 'hero-explanation', 'purpose': '方法说明', 'uses': ['方法说明'],
+            {'slide': 1, 'pattern': 'hero-explanation', 'page_role': 'content', 'purpose': page_use, 'uses': [page_use],
              'primary_shapes': [ids['title']], 'review_note': 'fixture visual review'}]})
         annotations = preview / 'components.json'
         w.write_json(annotations, {'source_sha256': source_hash, 'components': [
             {'component_id': f"s03_sh{ids['borrow']}", 'name': '方法标签', 'content_shapes': ['method'],
+             'tags': list(component_tags),
              'item_count': 1, 'review_note': 'fixture note', 'slots': {f"text_{ids['borrow']}": {'role': 'body'}}}]})
         return registry.ingest(source, self.library, annotations, preview, page_labels=pages)
 
@@ -80,6 +82,68 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(result['pages']), 1)
         self.assertEqual(result['excluded'][0]['template_id'], foreign['template_id'])
         self.assertIn('inheritance differs', result['excluded'][0]['reason'])
+
+    def test_pool_uses_same_page_roles_for_options_and_candidates(self):
+        donor, _ = make_template(self.root, 'uncatalogued', '7f0000')
+        analysis = self.root / 'analysis.json'
+        inventory = w.analyze(self.target)
+        inventory['slides'][1]['page_type'] = 'toc_candidate'
+        w.write_json(analysis, inventory)
+        brief = self.root / 'brief.json'
+        messages = [{'id': str(i), 'kind': kind, 'source': 'fixture'}
+                    for i, kind in enumerate(('cover', 'section', 'points'))]
+        w.write_json(brief, {'messages': messages})
+        result = page_selection.pool(analysis, brief, library=self.root / 'empty', templates=[donor])
+        for message, row in zip(messages, result['matches']):
+            self.assertTrue(row['excluded_role_pages'])
+            for candidate in row['candidates'] + row['library_pages']:
+                self.assertIsNone(page_selection.page_role_issue(message, candidate))
+        self.assertIn('page_role_mismatch:toc_candidate',
+                      [issue for row in result['matches'][-1]['excluded_role_pages'] for issue in row['issues']])
+        self.assertFalse(any(row['source_slide'] in (1, 3) for row in result['matches'][-1]['library_pages']))
+        winner = next(base for base in result['base_options'] if base['template_id'] == w.sha(self.target))
+        self.assertIsNone(winner['pages'][-1]['proposed'])
+
+    def test_stronger_reviewed_purpose_can_outrank_three_generic_candidates(self):
+        donors = [make_template(self.root, f'donor-{i}', color)
+                  for i, color in enumerate(('163A56', '163A57', '163A58'))]
+        generic_a, generic_b, stronger = sorted(donors, key=lambda p: w.sha(p[0]))
+        for donor, ids in (generic_a, generic_b):
+            self.register(donor, ids)
+        donor, ids = stronger
+        foreign = self.register(donor, ids, page_use='加载顺序', component_tags=['先后步骤'])
+        target, donor_id = w.sha(self.target), foreign['template_id']
+        page = {'kind': 'image-text', 'images': 1, 'page_use': '加载顺序', 'id': 'method',
+                'source': '加载方案'}
+        req = dict(self.request, page=page, purpose='让实验先后关系一眼可见',
+                   purpose_tags=['先后步骤'], preferred_size_pt=[360, 44])
+        found = library_discovery.discover(req, self.library)
+        self.assertEqual(found['pages'][0]['template_id'], donor_id)
+        self.assertEqual(found['components'][0]['template_id'], donor_id)
+        self.assertEqual(found['components'][0]['selection_fit']['matched_purpose_terms'], ['先后步骤'])
+        self.assertEqual(found['components'][1]['template_id'], target)
+        self.assertFalse(found['automatic_selection'])
+        with self.assertRaisesRegex(ValueError, 'preferred_size_pt must fit'):
+            library_discovery.discover(dict(req, preferred_size_pt=[480, 100]), self.library)
+        analysis, brief = self.registration['analysis'], self.root / 'rank-brief.json'
+        w.write_json(brief, {'messages': [page]})
+        pool = page_selection.pool(analysis, brief, library=self.library,
+                                   component_requests=[dict(req, message_id='method')])
+        self.assertEqual(pool['matches'][0]['candidates'][0]['template_id'], donor_id)
+        self.assertEqual(pool['matches'][0]['primary_pages'][0]['source_sha256'], target)
+        self.assertEqual(pool['base_options'][0]['template_id'], donor_id)
+
+    def test_summary_with_actions_does_not_inherit_a_bare_thank_you_page(self):
+        pages = [
+            {'source_slide': 1, 'page_type': 'ending_candidate', 'source_summary': '团队名称\n谢谢！', 'score': 100},
+            {'source_slide': 2, 'page_type': 'content_candidate', 'source_summary': '行动建议', 'score': 100},
+        ]
+        for page in pages:
+            page.update(source_sha256='fixture', estimated_fit=True)
+        closing = {'id': 'close', 'kind': 'points', 'role': 'closing'}
+        self.assertEqual(page_selection.sequence([closing], [pages])[0]['source_slide'], 1)
+        summary = dict(closing, points=['结论', '使用边界'])
+        self.assertEqual(page_selection.sequence([summary], [pages])[0]['source_slide'], 2)
 
     @unittest.skipUnless(shutil.which('node') and
                         (import_objects.BACKEND / 'node_modules/pptx-automizer/package.json').is_file(),

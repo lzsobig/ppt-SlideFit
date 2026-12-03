@@ -61,6 +61,8 @@ def catalog(analysis, previews, labels, output):
             raise ValueError('Reviewed pages need purpose and visual review note')
         if 'layout_group' in label and not nonempty(label['layout_group']):
             raise ValueError('Reviewed layout_group must be a nonempty string')
+        if 'page_role' in label and label['page_role'] not in ('cover', 'toc', 'chapter', 'content', 'ending'):
+            raise ValueError('Reviewed page_role must be cover, toc, chapter, content or ending')
         uses = label.get('uses', [])
         if not isinstance(uses, list) or any(not nonempty(use) for use in uses) or len(set(uses)) != len(uses):
             raise ValueError('Page uses must be distinct nonempty labels')
