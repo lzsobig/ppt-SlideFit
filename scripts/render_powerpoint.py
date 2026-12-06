@@ -105,7 +105,8 @@ def compare_slide(previous, current, destination):
         result.save(destination)
 
 
-def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare_dir=None, pixel_width=1600):
+def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare_dir=None, pixel_width=1600,
+           keep_powerpoint_open=False):
     if sys.platform != 'win32':
         raise RuntimeError('PowerPoint rendering requires Windows and Microsoft PowerPoint')
     import pythoncom
@@ -120,12 +121,13 @@ def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare
     if any(output.iterdir()):
         raise ValueError('Preview directory must be empty to avoid stale review evidence')
     pythoncom.CoInitialize()
-    app = deck = None
+    app = deck = prior_security = None
     issues = []
     metrics = []
     pdf_error = None
     try:
         app = win32com.client.DispatchEx('PowerPoint.Application')
+        prior_security = app.AutomationSecurity
         # Force-disable document macros before opening; read-only input in temporary directory.
         app.AutomationSecurity = 3
         with tempfile.TemporaryDirectory(prefix='ppt-render-') as tmp:
@@ -226,9 +228,11 @@ def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare
         finally:
             try:
                 if app is not None:
+                    if prior_security is not None:
+                        app.AutomationSecurity = prior_security
                     # PowerPoint may share a COM server even with DispatchEx.
                     # Never quit if the user has another presentation open.
-                    if app.Presentations.Count == 0:
+                    if not keep_powerpoint_open and app.Presentations.Count == 0:
                         app.Quit()
             finally:
                 pythoncom.CoUninitialize()
@@ -242,6 +246,8 @@ if __name__ == '__main__':
     selection.add_argument('--from-plan')
     p.add_argument('--skip-pdf', action='store_true')
     p.add_argument('--compare-dir')
+    p.add_argument('--keep-powerpoint-open', action='store_true')
     args = p.parse_args()
     print(json.dumps(render(args.pptx, args.output, slides=args.slides, from_plan=args.from_plan,
-                            skip_pdf=args.skip_pdf, compare_dir=args.compare_dir), ensure_ascii=False, indent=2))
+                            skip_pdf=args.skip_pdf, compare_dir=args.compare_dir,
+                            keep_powerpoint_open=args.keep_powerpoint_open), ensure_ascii=False, indent=2))

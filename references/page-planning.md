@@ -116,6 +116,18 @@ python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json 
 执行前再次核对 storyboard、brief、证据、图片与填充计划哈希。未绑定文字会出残留检查警告；逐一确认标题、栏目、旧数据及图注，不把警告当通过。最后实际渲染整稿，看图片清晰度、裁切、文字关系和连续页面节奏，最多按原定位流程修两轮。script check 通过不等于视觉通过。
 ## 整稿选页与多模板检索
 
+陌生模板可直接进入选页，不必添加到注册表：
+
+```powershell
+python scripts/workbench.py portrait sources/new.pptx -o analysis/portrait.json
+python scripts/workbench.py recommend analysis/portrait.json --brief analysis/content-brief.json -o analysis/recommendation.json
+python scripts/storyboard.py draft analysis/portrait.json analysis/content-brief.json analysis/index.json -o analysis/storyboard.json
+```
+
+画像绑定原 PPTX 的 SHA-256，包含每页的推断角色、可绑定图框宽高比、估算文字容量、重复位图或矢量徽标、侧栏或顶栏和高亮项，以及有效字距、可变字体加粗与未识别形状扩展提示。推断不是确认；请先看原版和倡议选页的实渲。未知容量不等于无限容量。
+
+整稿 brief 可选填 `"narrative_arcs": [{"type":"research","messages":["gain","mechanism","boundary"]}]`，令三条已定义消息按“改善幅度 → 机理来源 → 适用边界”相邻出现。通用汇报用 `general`，按“人物或场景 → 事实证据 → 观点升华”。一条消息只能属于一个骨架，不能隔页，draft 和最终审核都会校验顺序。
+
 先确定每页要回答的问题、主证据和前后关系。`composition_pattern` 表达需要的阅读结构，`page_use` 匹配人工审核过的原页用途。复杂证据图可以指定 `min_picture_frame_pt: [宽, 高]` 初筛原图框，再查放映画面里的实际图例和坐标。连续比较确需同构时填写 `compare_series`。同一论点有多页时可用 `argument_id` 帮助定位可合并位置。
 
 整稿方案、`--pool` 的候选和库内原页共用角色检查。遇到封面、目录或结束版式与本页用途不符，查看 `excluded_role_pages`。`independent` 保留原独立评分作为对照，实际选页看 `proposed` 和候选列表。分析器按原页位置等线索推断页面角色。摘录的模板若首尾实际都是正文，可在审核页目录中用 `page_role: "content"` 确认。也可用 `cover`、`toc`、`chapter` 或 `ending` 确认其他角色。

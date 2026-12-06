@@ -16,6 +16,9 @@ from native_review import read_notes
 
 PT = 12700
 PLACEHOLDER = re.compile(r'点击此处添加|Lorem ipsum|待补充|\b(?:TODO|FIXME|XXX)\b', re.I)
+ACADEMIC_PLACEHOLDER = re.compile(r'^(?:输入|填写|替换)(?:标题|正文|图名|姓名|内容)(?:文字|占位)?[：:\s]*$|选择模板中的文字|粘贴选项里面选择', re.I)
+INTERNAL_NOTE = re.compile(r'来源\s*[：:]\s*(?:稿件|内部(?:稿|材料))|(?:稿件|内部章节|本稿)\s*§\s*\d|^\s*§\s*\d+(?:\.\d+)*\s*$', re.I)
+QUANTITATIVE = re.compile(r'\d+(?:\.\d+)?\s*(?:%|％|倍|组|例|个|次|pp\b|mm\b|mpa\b|kn\b|ms\b|km\b)', re.I)
 CHECKLIST = {
     '内容与逻辑': '核对逐页论点、证据及讲述顺序。',
     '视觉与排版': '逐页看实际渲染，核对换行、对齐、重叠、留白和版式节奏。',
@@ -227,17 +230,86 @@ def scan(data, refs, *, deep=False, target_minutes=None):
             'speaker_notes': None if target_minutes is None else {'characters': notes, 'estimated_minutes': round(notes / 320, 2)}}
 
 
-def audit(path, target_minutes=None):
+def academic_findings(path, *, profile=None, slides=(), strict=False):
+    from template_portrait import clean, effective_runs, inspect, presentation_context
+
+    path = Path(path).resolve()
+    portrait = inspect(path)
+    package, refs = w.entries(path), w.refs(path)
+    findings = []
+    previous = None
+    for page, inventory, ref in zip(portrait['pages'], portrait['slides'], refs):
+        number = page['slide']
+        item = slides[number - 1] if number <= len(slides) else {}
+        academic = strict or (item.get('profile') or profile) in {'research', 'roadshow', 'defense'}
+        role = item.get('role') or page['role']
+        root = w.xml(package[ref.part_name]); nodes = w.objects(root)
+        ctx = presentation_context(package, ref.part_name)
+        navigator = page['navigation']
+        nav_ids = {slot['shape_id'] for slot in navigator['slots']} if navigator else set()
+        title_id = str(item.get('title_shape_id') or (page['title_slot'] or '').rsplit('_sh', 1)[-1])
+        body = []
+        for ident, node in nodes.items():
+            if node.xpath('ancestor-or-self::*[*/p:cNvPr[@hidden="1" or @hidden="true"]]', namespaces=w.NS):
+                continue
+            paragraphs = [clean(''.join(part.xpath('.//a:t/text()', namespaces=w.NS)))
+                          for part in node.xpath('./p:txBody/a:p|.//a:tc/a:txBody/a:p', namespaces=w.NS)]
+            relevant = [text for text in paragraphs if text]
+            for text in relevant:
+                if INTERNAL_NOTE.search(text) and academic:
+                    add(findings, 'academic_internal_note', number, ident, text=text[:120], severity='error')
+                elif academic and (ACADEMIC_PLACEHOLDER.search(text) or PLACEHOLDER.fullmatch(text)):
+                    add(findings, 'academic_placeholder', number, ident, text=text[:120], severity='error')
+            if ident == title_id and len(''.join(relevant)) >= 12:
+                spacing = [(int(values['spc'][0]), values['spc'][1]) for _, values in effective_runs(node, ctx)
+                           if 'spc' in values and re.fullmatch(r'[+-]?\d+', values['spc'][0]) and int(values['spc'][0]) >= 150]
+                if spacing:
+                    value, source = max(spacing)
+                    add(findings, 'long_heading_wide_spacing', number, ident, spacing=value, inherited_from=source, severity='warning')
+            if ident != title_id and ident not in nav_ids:
+                body.extend(text for text in relevant if len(text) >= 5)
+        for hit in page['findings']:
+            if hit['kind'] == 'variable_font_bold':
+                findings.append(dict(hit, severity='warning'))
+        content = role not in {'cover', 'toc', 'chapter', 'section', 'ending', 'closing', 'blank'}
+        if content and navigator:
+            if (previous and previous[0] + 1 == number and previous[1]['kind'] == navigator['kind'] and
+                    previous[1]['labels'] != navigator['labels']):
+                add(findings, 'consecutive_navigation_mismatch', number, slot_ids=[slot['shape_id'] for slot in navigator['slots']],
+                    previous_slide=previous[0], previous_labels=previous[1]['labels'], current_labels=navigator['labels'], severity='warning')
+            previous = number, navigator
+        else:
+            previous = None
+        if content:
+            figures = [asset for asset in page['pictures'] if len(asset['path']) == 1 and asset['area_fraction'] >= .095]
+            if len(figures) >= 2 and not any(QUANTITATIVE.search(text) for text in body):
+                add(findings, 'two_large_figures_without_quantitative_reading', number,
+                    shape_ids=[asset['shape_id'] for asset in figures], severity='warning')
+            if (not figures and not inventory.get('charts') and not inventory.get('tables')
+                    and len(body) <= 1 and sum(map(len, body)) < 38 and (navigator or academic)):
+                add(findings, 'low_density_single_point', number, title_id or None, body_units=len(body), severity='warning')
+    return findings
+
+
+def audit(path, target_minutes=None, *, academic=False):
     if target_minutes is not None and (not w.finite_number(target_minutes) or target_minutes <= 0):
         raise ValueError('Target minutes must be positive')
     path = Path(path).resolve()
     report = scan(w.entries(path), w.refs(path), deep=True, target_minutes=target_minutes)
+    report['findings'].extend(academic_findings(path, strict=academic))
     return {'source': str(path), 'source_sha256': w.sha(path), 'review': 'static_heuristics',
             'manual_checklist': CHECKLIST, **report}
 
 
 def markdown(report):
     descriptions = {
+        'academic_internal_note': '残留内部稿件注脚',
+        'academic_placeholder': '残留学术模板占位词',
+        'long_heading_wide_spacing': '长标题字距异常',
+        'variable_font_bold': '可变字体和粗体组合需确认',
+        'consecutive_navigation_mismatch': '相邻正文页导航词条不一致',
+        'two_large_figures_without_quantitative_reading': '多图未配定量解读',
+        'low_density_single_point': '正文页只有一个短要点',
         'speaker_notes_pacing': '备注预计超时',
         'potential_text_overflow': '文字可能超出框高',
         'potential_text_width_overflow': '未折行文字可能超出框宽',

@@ -5,6 +5,38 @@ import workbench as w
 from recommend import page_priority, page_role_issue, recommend, score_slide
 
 
+NARRATIVE_ARCS = {
+    'research': (('improvement', '改善幅度', '先用同口径数据回答改善了多少'),
+                 ('mechanism', '机理来源', '再用消融或过程证据解释改善来自哪里'),
+                 ('boundary', '适用边界', '最后交代复验、限制和使用条件')),
+    'general': (('scene', '人物或场景', '先用具体人物或场景提出问题'),
+                ('evidence', '事实证据', '再用可查证的事实解释场景背后的现象'),
+                ('implication', '观点升华', '最后回到人物或场景并把事实收束成观点')),
+}
+
+
+def narrative_arcs(brief, page_ids=None):
+    page_ids = list(page_ids) if page_ids is not None else [page['id'] for page in brief['messages']]
+    positions = {ident: index for index, ident in enumerate(page_ids)}
+    claimed = set(); rows = []
+    specifications = brief.get('narrative_arcs', [])
+    if not isinstance(specifications, list):
+        raise ValueError('narrative_arcs must be a list')
+    for arc in specifications:
+        if (not isinstance(arc, dict) or set(arc) != {'type', 'messages'} or not isinstance(arc['type'], str)
+                or arc['type'] not in NARRATIVE_ARCS):
+            raise ValueError('Choose a research or general narrative arc')
+        ids = arc['messages']
+        if (not isinstance(ids, list) or len(ids) != 3 or any(not isinstance(ident, str) or ident not in positions or ident in claimed for ident in ids)
+                or len(set(ids)) != 3 or [positions[ident] for ident in ids] != list(range(positions[ids[0]], positions[ids[0]] + 3))):
+            raise ValueError('Each narrative arc needs three distinct consecutive messages in presentation order')
+        claimed.update(ids)
+        rows.append({'type': arc['type'], 'steps': [dict(message_id=ident, stage=stage, label=label,
+                    job=job, next_message=ids[index+1] if index < 2 else None)
+                    for index, (ident, (stage, label, job)) in enumerate(zip(ids, NARRATIVE_ARCS[arc['type']]))]})
+    return rows
+
+
 def tier(candidate):
     return (candidate.get('page_use_match') is True,
             candidate.get('composition_match') is True)
@@ -102,9 +134,12 @@ def plan_outline(messages, shortlists):
 
 
 def base_outline(analysis, brief, page_catalog=None):
-    messages = w.read_json(brief)['messages']
+    content = w.read_json(brief)
+    messages = content['messages']
     shortlist = recommend(analysis, brief, page_catalog=page_catalog, candidate_limit=None)
     result = plan_outline(messages, [m['primary_candidates'] for m in shortlist['matches']])
+    if 'narrative_arcs' in content:
+        result['narrative_arcs'] = narrative_arcs(content)
     return {**result, 'brief_sha256': w.sha(brief), 'analysis_sha256': w.sha(analysis),
             'page_catalog_sha256': w.sha(page_catalog) if page_catalog else None}
 

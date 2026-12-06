@@ -97,7 +97,7 @@ def style_shape(shape, rule):
             after = pp.xpath('./a:tabLst|./a:defRPr|./a:extLst', namespaces=w.NS)
             pp.insert(pp.index(after[0]) if after else len(pp), w.X.Element(f'{{{w.A}}}buNone'))
         format_properties(child(pp, 'defRPr'), rule)
-        for run in para.findall(f'{{{w.A}}}r'):
+        for run in para.xpath('./a:r|./a:fld', namespaces=w.NS):
             format_properties(child(run, 'rPr', first=True), rule)
         format_properties(child(para, 'endParaRPr'), rule)
     # Geometry corrections are opt-in and use the shape's LOCAL group units.

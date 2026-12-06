@@ -34,6 +34,16 @@
 - 动态字段不按普通文字替换。不要用 node_texts 改页码字段；选择合适原框或使用 PowerPoint 的明确编辑流程。
 - 空白框不自动创建新字体层级，优先复用模板中的有字文本框。不能用已有背景图片上的烘焙文字充当可编辑文字框。
 
+## 整稿一致性
+
+原生填充计划的可选 `consistency` 可同时设置：
+
+- `navigation: {labels: [...], active_by_slide: [...]}`：`labels` 按最终章节顺序设置，数量须与所选页已有导航槽一致。`active_by_slide` 对每个输出页从零编号，封面或过渡页用 `null` 跳过；若模板有唯一可识别的独立高亮标记，也随章节移动。
+- `brand: [{fingerprint, image, image_sha256}]`：按画像的重复徽标指纹选择，或用 `targets: [{slide, shape_id}]` 精确指定单页（页码从 1 开始，按输出顺序）。图片路径相对计划文件；可选 `pages` 限定生效页。可将纯矢量徽标等框替换为原生图片；含可编辑文字、链接、嵌套图表或动画的组不作自动替换。
+- `typography: {latin_font: "Times New Roman", ea_font: "Microsoft YaHei"}`：显式使用静态字体并将有效字距 `spc >= 150` 清零，不把文字转为图片，也不覆盖模板的原始色阶。仅需修正低对比色时，增加 `color_overrides: [{slide: 7, shape_id: "52", rgb: "465B6B"}]` 精确设置。
+
+回读会验证导航词条与高亮位置、徽标媒体与边框以及文字的有效字体和颜色。`workbench.py audit-deck` 的 `--academic` 可把内部注脚和占位符当作错误，并巡检连续页导航、长标题字距、可变字体粗体以及欠缺定量解读或信息偏少的页面。视觉可读性仍以实际 PowerPoint 全页渲染为准。
+
 ## 图片
 
 `image_edits` 可替换带内嵌图片的普通 `p:pic`，也可替换 `p:sp/p:spPr/a:blipFill` 形状填充。用 `analyze` 返回的 `shape_id` 或 `slot_id` 定位，显示名称和编号可能不同。`image_fill_kind` 标明是普通图片还是形状填充。路径相对计划文件，支持绝对路径。每次换图使用独立的媒体关系，形状、圆角、描边、投影和倒影保持原样。

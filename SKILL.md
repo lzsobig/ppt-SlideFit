@@ -28,6 +28,8 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 科研双图和多项定量解读可在 brief 指定 `main_image_aspect_ratio`（主图宽除以高），结合候选页的 `visual_fit` 审阅。完整交付时查阅 `delivery.json` 中的 `object_audit`，按页号和组内路径核对遗留图表。跨模板原生文字组件需要沿用来源主题时，参见 [跨模板导入](references/verification.md#可见对象与主题显式化)。
 
+陌生模板不必先入库：运行 `workbench.py portrait`，把画像直接交给 `recommend` 或 storyboard。整稿的导航、徽标和中西文排版可按 [整稿一致性](references/fill-plan.md#整稿一致性) 显式同步；科研、答辩和路演交付会阻断内部稿件注脚和未替换的占位文字。先核对画像推断，再批量修改。
+
 ## 先选工作 profile
 
 - 普通套模板、换文字和图片：`general`，沿用下面的默认流程。

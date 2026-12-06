@@ -48,6 +48,8 @@ def page_role_issue(message, candidate):
     """Return a shared rejection reason for native pages used in a pool."""
     role, kind = message.get('role'), message['kind']
     native = native_page_type(candidate)
+    if native == 'blank_candidate':
+        return 'page_role_mismatch:blank_candidate'
     pattern = (candidate.get('template_semantics') or {}).get('pattern')
     if kind == 'cover' or role == 'cover':
         forbidden = ('ending_candidate', 'toc_candidate')
@@ -107,6 +109,8 @@ def capacity(slot):
 
 
 def picture_frame_fits(obj, minimum):
+    if obj.get('box_emu'):
+        return all(obj['box_emu'][key] >= float(points) * 12700 for key, points in zip(('cx', 'cy'), minimum))
     geometry = obj.get('geometry_xml')
     if not geometry:
         return False
@@ -123,6 +127,10 @@ def visual_fit(message, pictures, bodies):
         if not finite_number(ratio) or ratio <= 0:
             raise ValueError('main_image_aspect_ratio must be a positive width / height')
         for picture in pictures:
+            if picture.get('aspect_ratio'):
+                frame = picture['aspect_ratio']
+                fractions.append(min(frame / ratio, ratio / frame))
+                continue
             transform = picture.get('geometry_xml')
             extent = xml(transform.encode()).find('a:ext', namespaces=NS) if transform else None
             if extent is not None and int(extent.get('cy')) > 0 and int(extent.get('cx')) > 0:
@@ -141,12 +149,16 @@ def visual_fit(message, pictures, bodies):
 
 
 def score_slide(message, slide):
-    slots = slide.get('slots', [])
-    title = next((s for s in slots if s.get('role') == 'title_candidate'), None)
+    portrait = slide.get('portrait')
+    content_slots = {item['slot_id'] for item in portrait['text_capacity']} if portrait else None
+    slots = [slot for slot in slide.get('slots', []) if content_slots is None or slot['slot_id'] in content_slots]
+    title = next((s for s in slots if s['slot_id'] == portrait.get('title_slot')), None) if portrait else None
+    title = title or next((s for s in slots if s.get('role') == 'title_candidate'), None)
     if title is None and slots:
         title = max(slots, key=lambda s: s.get('text_metrics', {}).get('font_size_px') or 0)
     bodies = [s for s in slots if s is not title]
-    pictures = [o for o in slide.get('objects', []) if o.get('image') and not o.get('grouped')]
+    pictures = ([item for item in portrait['pictures'] if len(item['path']) == 1] if portrait else
+                [o for o in slide.get('objects', []) if o.get('image') and not o.get('grouped')])
     kind = message['kind']; issues = []; score = 100.0
     if message.get('title') and title is None:
         issues.append('no_title_slot'); score -= 50
@@ -199,6 +211,18 @@ def score_slide(message, slide):
                         'paragraphs': s.get('paragraph_count'), 'geometry': s.get('geometry')} for s in bodies],
         'required_review': ['semantic fit against source material', 'rendered layout and image role', 'exact run mapping and leftover template text'],
     }
+    if portrait:
+        role = portrait['role']
+        candidate['page_type'] = f'{role}_candidate' if role != 'content' else 'content_candidate'
+        candidate['inferred_page_role'] = role
+        candidate['portrait_findings'] = portrait['findings']
+        issue = page_role_issue(message, candidate)
+        if issue:
+            candidate['issues'].append(issue)
+            candidate['estimated_fit'] = False
+        elif ((kind == 'cover' and role == 'cover') or (is_closing_message(message) and role == 'ending')
+              or (kind == 'section' and role == 'chapter')):
+            candidate['score'] += 30
     return candidate
 
 
@@ -209,7 +233,13 @@ def load_primary(path):
     source = (Path(path).resolve().parent / result['source_pptx']).resolve()
     if result.get('source_sha256') != sha(source):
         raise ValueError('Primary inventory is stale; analyze the template again')
-    return {'path': str(source), 'sha256': result['source_sha256'], 'slides': result['slides']}
+    slides = result['slides']
+    if result.get('schema') == 'ppt-slidefit-template-portrait.v1':
+        portraits = {page['slide']: page for page in result['pages']}
+        if list(portraits) != [slide['slide_index'] for slide in slides]:
+            raise ValueError('Template portrait does not match the inventory slides')
+        slides = [dict(slide, portrait=portraits[slide['slide_index']]) for slide in slides]
+    return {'path': str(source), 'sha256': result['source_sha256'], 'slides': slides}
 
 
 def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None, reviewed_only=False,
@@ -272,6 +302,7 @@ def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None
                                                    if reviewed and page_use else None)
                 result.append(candidate)
         return sorted(result, key=lambda c: (
+            bool(c.get('inferred_page_role') and page_role_issue(message, c)),
             not (c['estimated_fit'] and c.get('page_use_match') is True),
             not (c['estimated_fit'] and c.get('composition_match') is True),
             -c['score'], c['source_pptx'], c['source_slide'],

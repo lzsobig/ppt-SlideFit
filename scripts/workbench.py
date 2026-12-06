@@ -612,6 +612,7 @@ def duplicate_shape_ids(root):
 
 def apply(source, plan_path, output):
     from binding_audit import audit as audit_bindings
+    from deck_consistency import apply_page as apply_consistency, prepare as prepare_consistency
     from native_review import apply_navigation, apply_notes, navigation_plan, prune, readback
 
     source, plan_path, output = Path(source).resolve(), Path(plan_path).resolve(), Path(output).resolve()
@@ -630,6 +631,7 @@ def apply(source, plan_path, output):
     if not plan.get('slides'):
         raise ValueError('Plan must contain slides')
     src_data, source_refs = entries(source), refs(source)
+    consistency = prepare_consistency(src_data, source_refs, plan, plan_path.parent)
     binding_report = audit_bindings(source, plan, plan_path.parent, package=src_data, references=source_refs)
     for page in plan['slides']:
         for edit in page.get('chart_edits', []):
@@ -727,6 +729,7 @@ def apply(source, plan_path, output):
                         if fingerprint(oc, contains_replaced_image) == fingerprint(cc, contains_replaced_image):
                             continue
                     raise ValueError(f'Unexpected style/object change: slide {index}, shape {ident}')
+            apply_consistency(data, ref.part_name, root, consistency[index - 1], source_index)
             if navigation[index - 1]:
                 apply_navigation(data, root, ref.part_name, outrefs, navigation[index - 1])
             if 'notes' in item:
@@ -784,6 +787,8 @@ def install_health(root=None):
         'scripts/media_gc.py',
         'scripts/workspace.py',
         'scripts/deck_audit.py',
+        'scripts/template_portrait.py',
+        'scripts/deck_consistency.py',
         'tests/test_layout.py',
         'tests/test_profile.py',
         'tests/test_storyboard.py',
@@ -880,6 +885,7 @@ def main():
     sub = p.add_subparsers(dest='cmd', required=True)
     a = sub.add_parser('doctor'); a.add_argument('--against-install')
     a = sub.add_parser('analyze'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('portrait', help='Profile an unregistered PPTX'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('apply'); a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('recommend', help='Plan an outline or query reviewed pages and components')
     a.add_argument('analysis'); a.add_argument('--brief', required=True)
@@ -911,6 +917,7 @@ def main():
         elif name == 'audit-deck':
             a.add_argument('--markdown')
             a.add_argument('--target-minutes', type=float)
+            a.add_argument('--academic', action='store_true', help='Also check manuscript footnotes and academic placeholders')
     workspace_parser = sub.add_parser('workspace').add_subparsers(dest='action', required=True)
     a = workspace_parser.add_parser('init'); a.add_argument('pptx'); a.add_argument('--dir', required=True)
     a = workspace_parser.add_parser('revise'); a.add_argument('dir'); a.add_argument('plan')
@@ -926,6 +933,13 @@ def main():
             result['source_comparison'] = compare_install(Path(__file__).resolve().parents[1], args.against_install)
             result['passed'] = result['source_comparison']['passed']
     elif args.cmd == 'analyze': result = analyze(args.pptx); write_json(args.output, result)
+    elif args.cmd == 'portrait':
+        from template_portrait import inspect
+
+        result = inspect(args.pptx)
+        write_new_json(Path(args.output), result)
+        print(f"Profiled {len(result['pages'])} slides; visual review required")
+        return 0
     elif args.cmd == 'apply': result = apply(args.pptx, args.plan, args.output)
     elif args.cmd == 'recommend':
         from page_selection import base_outline, pool
@@ -973,7 +987,7 @@ def main():
         md = Path(args.markdown).resolve() if args.markdown else None
         if output.exists() or (md is not None and (md == output or md.exists())):
             raise ValueError('Use new audit output paths')
-        result = audit(args.pptx, args.target_minutes)
+        result = audit(args.pptx, args.target_minutes, academic=args.academic)
         write_new_json(output, result)
         if md is not None:
             with md.open('x', encoding='utf-8') as stream:

@@ -66,6 +66,10 @@ def draft(analysis, brief, assets, output, evidence=None, design=None, page_cata
     if plan_global:
         from page_selection import base_outline
         result['outline_proposal'] = base_outline(analysis, brief, page_catalog)
+    if 'narrative_arcs' in content:
+        from page_selection import narrative_arcs
+
+        result['narrative_arcs'] = narrative_arcs(content)
     if discover_library:
         from library_discovery import page_matches
         for page, message in zip(pages, content['messages']):
@@ -123,6 +127,11 @@ def checked(path):
         raise ValueError('Each page needs a message_id')
     if sorted(p['message_id'] for p in pages) != sorted(messages):
         raise ValueError('Every content message must be planned exactly once; split content messages before drafting')
+    if 'narrative_arcs' in content or 'narrative_arcs' in plan:
+        from page_selection import narrative_arcs
+
+        if plan.get('narrative_arcs') != narrative_arcs(content, (page['message_id'] for page in pages)):
+            raise ValueError('Storyboard narrative arcs must match the approved brief and page order')
     package, refs = w.entries(plan['source_pptx']), w.refs(plan['source_pptx'])
     slides, warnings = [], []
     registration = None
@@ -366,6 +375,10 @@ def native_plan(board, slides, path):
     if 'binding_annotations' in board:
         spec = board['binding_annotations']
         result['binding_annotations'] = {**spec, 'path': str((Path(path).resolve().parent / spec['path']).resolve())}
+    if 'consistency' in board:
+        result['consistency'] = copy.deepcopy(board['consistency'])
+        for rule in result['consistency'].get('brand', []):
+            rule['image'] = str((Path(path).resolve().parent / rule['image']).resolve())
     return result
 
 
@@ -392,7 +405,7 @@ def verify_binding(plan):
                 if 'fit' not in image:
                     edit.pop('fit')
     expected = native_plan(board, slides, binding['path'])
-    if any(expected.get(k) != content.get(k) for k in ('source_sha256', 'slides', 'binding_annotations')):
+    if any(expected.get(k) != content.get(k) for k in ('source_sha256', 'slides', 'binding_annotations', 'consistency')):
         raise ValueError('Fill plan does not match the reviewed storyboard')
 
 

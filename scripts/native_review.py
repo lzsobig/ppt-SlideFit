@@ -376,7 +376,9 @@ def audit_visible_objects(original, actual, item, slide, profile=None, purpose='
     audit, errors = [], []
     for ident, (kind, path) in (before | after).items():
         origin = 'template' if ident in before else 'new'
-        if origin == 'new':
+        if ident in item.get('_verified_brand_ids', ()) and ident in after:
+            origin, status, reason = 'template', 'replaced', 'planned_brand_replacement'
+        elif origin == 'new':
             node = w.objects(actual)[ident]
             names = node.xpath('ancestor-or-self::*/p:nvGrpSpPr/p:cNvPr/@name | ./*/p:cNvPr/@name', namespaces=w.NS)
             if item.get('borrow_objects') and any(n.startswith('Workbench') for n in names):
@@ -434,6 +436,8 @@ def inherited_title_warnings(data, part, root, item, slide):
 
 
 def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, plan_dir=None, brief=None):
+    from deck_consistency import prepare as prepare_consistency, verify_page as verify_consistency
+
     structure = w.validate(path)
     data, refs = w.entries(path), w.refs(path)
     source, source_refs = w.entries(template), w.refs(template)
@@ -445,18 +449,23 @@ def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, pl
         errors.append({'kind': 'page_count', 'expected': len(slides), 'actual': len(refs)})
     output_by_part = {ref.part_name: ref.index for ref in refs}
     navigation = navigation_plan(source, source_refs, slides)
+    consistency = prepare_consistency(source, source_refs, plan, plan_dir)
     mapping, object_audit, warnings = [], [], []
     for index, (ref, item, expected_links) in enumerate(zip(refs, slides, navigation), 1):
         root = w.xml(data[ref.part_name])
         original = source_refs[int(item['source_slide']) - 1]
+        rule = consistency[index - 1]
         actual_targets = slide_targets(root, rels(data, ref.part_name), ref.part_name)
         actual_links = {rid: output_by_part.get(target, 'outside_presentation') for rid, target in actual_targets.items()}
         page_errors = list(stale_hits(root, stale_terms, scan_placeholders))
+        consistency_errors = verify_consistency(data, ref.part_name, root, source, original.part_name, original.index, rule)
+        page_errors.extend(consistency_errors)
         context = brief or {}
         messages = context.get('messages', context.get('pages', []))
         message = messages[index-1] if index <= len(messages) else {}
         profile = context.get('profile', plan.get('profile', item.get('profile')))
-        records, issues = audit_visible_objects(w.xml(source[original.part_name]), root, item, index,
+        disposition = dict(item, _verified_brand_ids=set(rule['brand']) - {error['shape_id'] for error in consistency_errors}) if rule else item
+        records, issues = audit_visible_objects(w.xml(source[original.part_name]), root, disposition, index,
                                                profile, message.get('role') or message.get('page_use', ''))
         warnings.extend(inherited_title_warnings(data, ref.part_name, root, item, index))
         object_audit.extend(records)

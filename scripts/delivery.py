@@ -306,6 +306,18 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
                     research['passed'] = not mismatches
                 states['research_evidence'] = 'pass' if research['passed'] else 'fail'
 
+    academic_rows = []
+    if package['passed']:
+        from deck_audit import academic_findings
+
+        academic_rows = [row for row in academic_findings(source, profile=plan.get('profile') or profile,
+                                                         slides=plan.get('slides', ())) if row['slide'] in selection]
+        violations = [row for row in academic_rows if row['severity'] == 'error']
+        if violations:
+            errors.extend(violations)
+            states['academic_hygiene'] = 'fail'
+        elif (plan.get('profile') or profile) in {'research', 'defense', 'roadshow', 'pitch'}:
+            states['academic_hygiene'] = 'pass'
     for name, file in [('source', source), ('template', template), ('plan', plan_path)]:
         if w.sha(file) != hashes[name + '_sha256']:
             raise ValueError('Delivery input changed during assessment')
@@ -314,6 +326,7 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
               'scope': 'full' if full else 'planned_edits', 'reviewed_scope_slides': selection,
               'package': package, 'readback': readback, 'object_audit': (readback or {}).get('object_audit', []),
               'warnings': (readback or {}).get('warnings', []),
+              'academic_findings': academic_rows,
               'fidelity_basis': ('exact_native_replay' if reflow else 'native_import_audit' if imported else 'native_fill_audit'),
               'fidelity_receipt': str(receipt_path) if fidelity and receipt_path is not None else None,
               'render_report': str(report_path) if states['render'] == 'pass' else None,
