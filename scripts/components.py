@@ -106,7 +106,7 @@ def build(source, output, previews=None, annotation_path=None):
                 ident_image = picture.xpath('./p:nvPicPr/p:cNvPr/@id', namespaces=w.NS)[0]
                 supported = False; image_format = None
                 blips = picture.xpath('./p:blipFill/a:blip', namespaces=w.NS)
-                if (blips and not blips[0].get(f'{{{w.R}}}link') and not blips[0].xpath('./a:extLst', namespaces=w.NS)
+                if (blips and not blips[0].get(f'{{{w.R}}}link') and not w.has_unsupported_blip_ext(blips[0])
                         and not picture.xpath('.//*[local-name()="svgBlip"]', namespaces=w.NS)):
                     rid = blips[0].get(f'{{{w.R}}}embed')
                     rels = w.xml(package[w.rels_name(ref.part_name)])

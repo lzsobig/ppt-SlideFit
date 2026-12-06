@@ -29,6 +29,51 @@ class NativeReviewTest(unittest.TestCase):
         self.assertEqual(audit['readback']['sha256'], w.sha(output))
         return plan, output
 
+    def test_visible_object_dispositions_and_explicit_removal(self):
+        pic = self.ids['picture']
+        plan, output = self.run_plan([{'source_slide': 1}])
+        def check(**fields):
+            return readback(output, {**plan, 'slides': [{'source_slide': 1, **fields}]}, self.source)
+        self.assertEqual(check()['object_audit'][0]['status'], 'needs_review')
+        for fields in ({'retained_images': {}}, {'profile': 'research', 'role': 'result'}):
+            result = check(**fields)
+            self.assertFalse(result['passed'])
+            self.assertEqual(result['errors'][0]['object_path'], pic)
+        self.assertTrue(check(retained_images={pic: 'original site photo'})['passed'])
+        plan, output = self.run_plan([{'source_slide': 1, 'remove_shapes': [pic], 'retained_images': {}}], 'clean')
+        self.assertEqual(readback(output, plan, self.source)['object_audit'][0]['status'], 'removed')
+        for protected in (self.ids['title'], '999'):
+            with self.assertRaises(ValueError):
+                self.run_plan([{'source_slide': 1, 'title_shape_id': self.ids['title'],
+                                'remove_shapes': [protected]}], 'invalid')
+
+    def test_dual_curve_and_group_fill_audit(self):
+        from copy import deepcopy
+        from native_review import audit_visible_objects
+        from pptx.util import Inches
+        from pptx.enum.shapes import MSO_SHAPE
+        deck = Presentation(self.source)
+        slide = deck.slides[0]
+        group = slide.shapes.add_group_shape()
+        pic = group.shapes.add_picture(str(self.folder / 'template-original.png'), 0, 0, width=Inches(1))
+        fill = group.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, Inches(1), Inches(1))
+        fill_node = deepcopy(w.blip_fill_node(pic._element))
+        fill_node.tag = f'{{{w.A}}}blipFill'
+        fill._element.spPr.append(fill_node)
+        root = w.xml(slide._element.xml.encode())
+        first, second = self.ids['picture'], str(pic.shape_id)
+        item = dict(profile='research', role='result',
+                    image_edits=[dict(shape_id=first, evidence_id='curve-a', asset_sha256='a'*64, image_sha256='a'*64)],
+                    retained_images={str(fill.shape_id): 'approved background'})
+        rows, errors = audit_visible_objects(root, root, item, 2)
+        self.assertEqual([(r['slide'], r['object_id'], r['object_path']) for r in errors],
+                         [(2, second, f'{group.shape_id}/{second}')])
+        self.assertIn('shape_picture_fill', {r['kind'] for r in rows})
+        item['retained_images'] = {str(group.shape_id): 'approved original logo'}
+        self.assertFalse(audit_visible_objects(root, root, item, 2)[1])
+        del item['image_edits'][0]['evidence_id']
+        self.assertEqual(audit_visible_objects(root, root, item, 2)[1][0]['reason'], 'missing_evidence_binding')
+
     def test_repeat_can_preserve_replace_and_clear_notes(self):
         deck = Presentation(str(self.source))
         deck.slides[0].notes_slide.notes_text_frame.text = '旧备注'

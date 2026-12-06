@@ -203,7 +203,7 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
     elif package['passed'] and imported:
         readback, fidelity, receipt_path = read_import(source, plan, plan_path, hashes, stale_terms)
     elif package['passed']:
-        readback = native.readback(source, plan, template, stale_terms, plan_dir=plan_path.parent)
+        readback = native.readback(source, plan, template, stale_terms, plan_dir=plan_path.parent, brief=w.read_json(brief) if brief else None)
         receipt_path = source.with_suffix('.audit.json')
         receipt = w.read_json(receipt_path) if receipt_path.is_file() else {}
         expected_mapping = [(i, int(page['source_slide'])) for i, page in enumerate(plan['slides'], 1)]
@@ -241,7 +241,7 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
     else:
         profile_check = None
 
-    errors = []
+    errors = [e for e in (readback or {}).get('errors', []) if e.get('status') == 'unaccounted_template_object']
     tasks, geometry, visual, research = [], None, None, None
     if all(states[key] == 'pass' for key in ('structure', 'content', 'object_fidelity')):
         if not report_path.is_file() and not previews and not check_only:
@@ -312,7 +312,8 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
     result = {**hashes, 'source': str(source), 'schema': 'ppt-slidefit-delivery.v1',
               'passed': all(value == 'pass' for value in states.values()), 'stages': states,
               'scope': 'full' if full else 'planned_edits', 'reviewed_scope_slides': selection,
-              'package': package, 'readback': readback,
+              'package': package, 'readback': readback, 'object_audit': (readback or {}).get('object_audit', []),
+              'warnings': (readback or {}).get('warnings', []),
               'fidelity_basis': ('exact_native_replay' if reflow else 'native_import_audit' if imported else 'native_fill_audit'),
               'fidelity_receipt': str(receipt_path) if fidelity and receipt_path is not None else None,
               'render_report': str(report_path) if states['render'] == 'pass' else None,

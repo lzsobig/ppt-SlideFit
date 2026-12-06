@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$Destination
 )
@@ -31,6 +31,7 @@ $files = [System.Collections.Generic.List[object]]::new()
 function Add-SkillFiles([string]$directory) {
     foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
         if ($item.PSIsContainer) {
+            if ($directory -eq $source -and $item.Name -notin @('agents','backends','docs','references','scripts','tests')) { continue }
             if ($excludedDirectories -contains $item.Name) { continue }
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             Add-SkillFiles $item.FullName
@@ -60,7 +61,7 @@ foreach ($file in $files) { $currentNames[$file.FullName.Substring($source.Lengt
 $obsolete = @()
 $previousManifest = Join-Path $destination '.install-manifest.json'
 if (Test-Path -LiteralPath $previousManifest) {
-    $previous = Get-Content -LiteralPath $previousManifest -Raw | ConvertFrom-Json
+    $previous = Get-Content -LiteralPath $previousManifest -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($entry in $previous.files) {
         if (-not ($entry.path -is [string]) -or [string]::IsNullOrWhiteSpace($entry.path)) { throw 'Invalid old install entry' }
         $relative = $entry.path.Replace('/', '\')

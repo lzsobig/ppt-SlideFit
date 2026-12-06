@@ -29,7 +29,8 @@ def local_entries(library, only=None):
             original_name = Path(original).stem if original else ident[:12]
             result[ident] = dict(loaded=loaded, primary=primary, pages=pages,
                                  name=label.get('name', original_name), family=label.get('family', ident),
-                                 design_source=label.get('design_source', ident), purpose=label.get('purpose', ''))
+                                 design_source=label.get('design_source', ident), purpose=label.get('purpose', ''),
+                                 profiles=label.get('profiles'))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             warnings.append({'template_id': ident, 'reason': str(exc)})
     return result, warnings
@@ -40,7 +41,27 @@ def source_preview(loaded, slide):
     return str(reg.cache_file(loaded['root'], asset)) if asset in loaded['manifest']['files'] else None
 
 
-def page_matches(message, entries, target=None, *, include_role_exclusions=False):
+def template_profile_affinity(entry, profile):
+    if not profile or profile == 'general':
+        return 0
+    profiles = entry.get('profiles')
+    if isinstance(profiles, list):
+        return 1 if profile in profiles else -1
+    text = f"{entry.get('name', '')} {entry.get('family', '')} {entry.get('purpose', '')}".casefold()
+    if profile == 'research':
+        if any(k in text for k in ('科研', '学术', '文献', '组会', '答辩', '论文', '技术路线', '实验')):
+            return 1
+        if any(k in text for k in ('职规', '职业', '求职', '岗位', '成长记录', '成长叙事')):
+            return -1
+    elif profile == 'roadshow':
+        if any(k in text for k in ('路演', '创赛', '融资', '项目答辩', '商业')):
+            return 1
+        if any(k in text for k in ('职规', '职业', '求职', '岗位', '成长记录', '成长叙事')):
+            return -1
+    return 0
+
+
+def page_matches(message, entries, target=None, *, include_role_exclusions=False, profile=None):
     pattern = composition_pattern(message)
     candidates = []
     for ident, entry in entries.items():
@@ -68,11 +89,18 @@ def page_matches(message, entries, target=None, *, include_role_exclusions=False
             if not include_role_exclusions and page_role_issue(message, candidate):
                 continue
             # A grouped donor copy keeps the same page design as its original.
-            candidates.append((candidate, entry['design_source'], ident != entry['design_source']))
-    candidates.sort(key=lambda x: (bool(page_role_issue(message, x[0])), *page_priority(message, x[0], target),
-                                  x[2], x[0]['template_id'], x[0]['source_slide']))
+            affinity = template_profile_affinity(entry, profile)
+            candidates.append((candidate, entry['design_source'], ident != entry['design_source'], affinity))
+    candidates.sort(key=lambda x: (
+        bool(page_role_issue(message, x[0])),
+        x[0].get('page_use_match') is not True,
+        x[0].get('composition_match') is not True,
+        -x[3],
+        *page_priority(message, x[0], target)[2:],
+        x[2], x[0]['template_id'], x[0]['source_slide'],
+    ))
     seen, result = set(), []
-    for row, source, _ in candidates:
+    for row, source, _, _ in candidates:
         key = source, row['source_slide']
         if key not in seen:
             seen.add(key)
@@ -220,17 +248,20 @@ def discover(request, library=None):
     if not isinstance(messages, list) or not messages or any(not isinstance(m, dict) or m.get('kind') not in KINDS for m in messages):
         raise ValueError('Each discovery page must use a supported kind')
     entries, warnings = local_entries(library)
+    profile = request.get('profile')
     components, excluded = component_matches(request, entries, target) if 'destination_slide' in request else ([], [])
-    shortlists, coverage = [], {}
+    shortlists, coverage, family_affinity = [], {}, {}
     for number, message in enumerate(messages, 1):
-        matches = page_matches(message, entries, target)
+        matches = page_matches(message, entries, target, profile=profile)
         shortlists.append({'message_id': message.get('id', number), 'pages': matches[:3]})
         for row in matches:
             family = row['family']
+            aff = template_profile_affinity(entries.get(row['template_id'], {}), profile)
+            family_affinity[family] = max(family_affinity.get(family, -1), aff)
             if row['page_use_match'] or row['composition_match']:
                 coverage.setdefault(family, set()).add(number)
     families = [dict(family=k, matched_messages=sorted(v)) for k, v in
-                sorted(coverage.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+                sorted(coverage.items(), key=lambda kv: (-len(kv[1]), -family_affinity.get(kv[0], 0), kv[0]))]
     return {'pages': shortlists[0]['pages'] if len(messages) == 1 else [],
             'page_shortlists': shortlists, 'template_families': families[:3],
             'components': components, 'excluded': excluded, 'warnings': warnings,

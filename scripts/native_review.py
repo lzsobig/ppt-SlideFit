@@ -338,7 +338,102 @@ def stale_hits(root, terms, scan_placeholders):
                 yield {'kind': 'template_placeholder', 'shape_id': ident, 'term': match.group()}
 
 
-def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, plan_dir=None):
+def object_inventory(root, group_ids):
+    result = {}
+    for ident, node in w.objects(root).items():
+        if node.xpath('ancestor-or-self::*[*/p:cNvPr[@hidden="1" or @hidden="true"]]', namespaces=w.NS):
+            continue
+        if node.tag == f'{{{P}}}pic':
+            kind = 'picture'
+        elif w.blip_fill_node(node) is not None:
+            kind = 'shape_picture_fill'
+        elif node.tag == f'{{{P}}}graphicFrame' and node.xpath('.//c:chart', namespaces=w.NS):
+            kind = 'chart'
+        elif node.tag == f'{{{P}}}graphicFrame' and node.xpath('.//a:tbl', namespaces=w.NS):
+            kind = 'table'
+        elif node.tag == f'{{{P}}}grpSp' and ident in group_ids:
+            kind = 'group'
+        else:
+            continue
+        parents = node.xpath('ancestor::p:grpSp/p:nvGrpSpPr/p:cNvPr/@id', namespaces=w.NS)
+        result[ident] = (kind, parents + [ident])
+    return result
+
+
+def audit_visible_objects(original, actual, item, slide, profile=None, purpose=''):
+    retained = {**item.get('retained_images', {}), **item.get('retained_data_objects', {})}
+    removed = set(item.get('remove_shapes', []))
+    before = object_inventory(original, retained.keys() | removed)
+    after = object_inventory(actual, retained.keys() | removed)
+    edits = {}
+    for field, key, marker in [('image_edits', 'slot_id', '_sh'), ('chart_edits', 'chart_id', '_ch'),
+                               ('table_edits', 'table_id', '_tbl')]:
+        for edit in item.get(field, []):
+            edits[str(edit.get('shape_id') or edit[key].split(marker)[-1])] = edit
+    research = (profile or item.get('profile')) == 'research'
+    result_page = research and bool(re.search(r'结果|实验数据|result|evidence', str(purpose or item.get('role') or item.get('page_use', '')), re.I))
+    strict = result_page or 'retained_images' in item or 'retained_data_objects' in item
+    audit, errors = [], []
+    for ident, (kind, path) in (before | after).items():
+        origin = 'template' if ident in before else 'new'
+        if origin == 'new':
+            node = w.objects(actual)[ident]
+            names = node.xpath('ancestor-or-self::*/p:nvGrpSpPr/p:cNvPr/@name | ./*/p:cNvPr/@name', namespaces=w.NS)
+            if item.get('borrow_objects') and any(n.startswith('Workbench') for n in names):
+                origin = 'borrowed'
+            status, reason = 'needs_review', origin + '_object'
+        elif ident not in after and removed.intersection(path):
+            status, reason = 'removed', 'explicit_removal'
+        elif ident not in after or removed.intersection(path):
+            status, reason = 'unaccounted_template_object', 'unexpected_presence_or_absence'
+        elif ident in edits:
+            edit = edits[ident]
+            status, reason = 'replaced', 'planned_edit'
+            if result_page and kind in ('picture', 'shape_picture_fill') and (
+                    not edit.get('evidence_id') or not edit.get('asset_sha256') or
+                    edit['asset_sha256'] != edit.get('image_sha256')):
+                status, reason = 'unaccounted_template_object', 'missing_evidence_binding'
+        elif any(retained.get(part) for part in path):
+            status, reason = 'retained', next(retained[k] for k in reversed(path) if retained.get(k))
+        else:
+            status = 'unaccounted_template_object' if strict else 'needs_review'
+            reason = 'original_object_without_disposition'
+        record = dict(slide=slide, object_id=ident, object_path='/'.join(path), kind=kind,
+                      origin=origin, status=status, reason=reason)
+        audit.append(record)
+        if status == 'unaccounted_template_object':
+            errors.append(record)
+    return audit, errors
+
+
+def inherited_title_warnings(data, part, root, item, slide):
+    layout_rel = relation(rels(data, part), 'slideLayout')
+    if layout_rel is None:
+        return []
+    layout = w.resolve(part, layout_rel.get('Target'))
+    master_rel = relation(rels(data, layout), 'slideMaster')
+    if master_rel is None:
+        return []
+    master = w.xml(data[w.resolve(layout, master_rel.get('Target'))])
+    warnings = []
+    for ident, node in w.objects(root).items():
+        title = node.xpath('./p:nvSpPr/p:nvPr/p:ph[@type="title" or @type="ctrTitle"]', namespaces=w.NS)
+        if not title and ident != str(item.get('title_shape_id')):
+            continue
+        styles = 'titleStyle' if title else 'otherStyle'
+        defaults = master.xpath(f'./p:txStyles/p:{styles}/a:lvl1pPr/a:defRPr/@spc', namespaces=w.NS)
+        if not defaults or int(defaults[0]) < 200:
+            continue
+        for run in node.xpath('./p:txBody/a:p/a:r[a:t]', namespaces=w.NS):
+            overridden = run.xpath('./a:rPr/@spc | ../a:pPr/a:defRPr/@spc | ../../a:lstStyle/a:lvl1pPr/a:defRPr/@spc', namespaces=w.NS)
+            if not overridden:
+                warnings.append(dict(slide=slide, object_id=ident, kind='possible_inherited_wide_spacing',
+                                     master_spacing=int(defaults[0])))
+                break
+    return warnings
+
+
+def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, plan_dir=None, brief=None):
     structure = w.validate(path)
     data, refs = w.entries(path), w.refs(path)
     source, source_refs = w.entries(template), w.refs(template)
@@ -350,13 +445,26 @@ def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, pl
         errors.append({'kind': 'page_count', 'expected': len(slides), 'actual': len(refs)})
     output_by_part = {ref.part_name: ref.index for ref in refs}
     navigation = navigation_plan(source, source_refs, slides)
-    mapping = []
+    mapping, object_audit, warnings = [], [], []
     for index, (ref, item, expected_links) in enumerate(zip(refs, slides, navigation), 1):
         root = w.xml(data[ref.part_name])
         original = source_refs[int(item['source_slide']) - 1]
         actual_targets = slide_targets(root, rels(data, ref.part_name), ref.part_name)
         actual_links = {rid: output_by_part.get(target, 'outside_presentation') for rid, target in actual_targets.items()}
         page_errors = list(stale_hits(root, stale_terms, scan_placeholders))
+        context = brief or {}
+        messages = context.get('messages', context.get('pages', []))
+        message = messages[index-1] if index <= len(messages) else {}
+        profile = context.get('profile', plan.get('profile', item.get('profile')))
+        records, issues = audit_visible_objects(w.xml(source[original.part_name]), root, item, index,
+                                               profile, message.get('role') or message.get('page_use', ''))
+        warnings.extend(inherited_title_warnings(data, ref.part_name, root, item, index))
+        object_audit.extend(records)
+        page_errors.extend(issues)
+        if profile == 'research':
+            for ident, node in w.objects(root).items():
+                if re.search(r'来源[：:]\s*稿件\s*§', ''.join(node.xpath('./p:txBody//a:t/text()', namespaces=w.NS))):
+                    warnings.append(dict(slide=index, object_id=ident, kind='internal_manuscript_reference'))
         source_layout = relation(rels(source, original.part_name), 'slideLayout')
         output_layout = relation(rels(data, ref.part_name), 'slideLayout')
         if (source_layout is None) != (output_layout is None) or (
@@ -379,4 +487,4 @@ def readback(path, plan, template, stale_terms=(), *, scan_placeholders=True, pl
         errors.extend(dict(error, page=index) for error in page_errors)
         mapping.append({'output_slide': index, 'source_slide': original.index, 'slide_jumps': actual_links})
     return {'pptx': str(path), 'sha256': w.sha(path), 'slides': len(refs), 'errors': errors,
-            'mapping': mapping, 'passed': not errors, 'visual_review': 'not_performed'}
+            'object_audit': object_audit, 'warnings': warnings, 'mapping': mapping, 'passed': not errors, 'visual_review': 'not_performed'}

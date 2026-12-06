@@ -67,6 +67,64 @@ def check_inheritance(target, target_part, source, source_part):
         raise ValueError('Source theme/font/color-map inheritance differs; reuse a complete source slide instead')
 
 
+def materialize_styles(package, part, node, options):
+    """Resolve donor theme references in a disposable staging copy."""
+    layout = relationship(package, part, 'slideLayout')
+    master = relationship(package, layout, 'slideMaster')
+    theme = xml(package[relationship(package, master, 'theme')])
+    colors = theme.find('.//a:themeElements/a:clrScheme', NS)
+    fonts = theme.find('.//a:themeElements/a:fontScheme', NS)
+    mapping = xml(package[master]).find('p:clrMap', NS)
+    for owner in (part, layout):
+        override = xml(package[owner]).find('p:clrMapOvr', NS)
+        if override is not None:
+            custom = override.find('a:overrideClrMapping', NS)
+            if custom is not None:
+                mapping = custom
+            break
+    if colors is None or fonts is None or mapping is None:
+        raise ValueError('Missing donor theme color/font scheme or color map')
+    for clr in node.xpath('.//a:schemeClr', namespaces=NS):
+        key = clr.get('val')
+        entry = colors.find(f'{{{A}}}{mapping.get(key, key)}')
+        if entry is None or not len(entry):
+            raise ValueError(f'Unresolved donor scheme color {key}')
+        base = entry[0]
+        value = base.get('val') if base.tag == f'{{{A}}}srgbClr' else base.get('lastClr')
+        if not value or not RGB.fullmatch(value) or len(base):
+            raise ValueError(f'Unsupported donor theme color {key}')
+        # DrawingML uses the same ordered tint/shade/lum/alpha children on RGB colors.
+        clr.tag = f'{{{A}}}srgbClr'
+        clr.set('val', value.upper())
+    for channel in ('latin', 'ea'):
+        override = options.get(channel + '_font')
+        if override is not None and (not isinstance(override, str) or not override.strip() or override.startswith('+')):
+            raise ValueError(f'Invalid explicit {channel} font')
+        for prop in node.xpath('.//a:rPr | .//a:defRPr | .//a:endParaRPr', namespaces=NS):
+            font = prop.find(f'{{{A}}}{channel}')
+            if font is None and not override:
+                continue
+            if font is None:
+                font = X.Element(f'{{{A}}}{channel}')
+                successors = ('ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst') if channel == 'latin' else ('cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst')
+                pos = next((i for i, child in enumerate(prop) if X.QName(child).localname in successors), len(prop))
+                prop.insert(pos, font)
+            name = override or font.get('typeface', '')
+            if name.startswith('+'):
+                match = re.fullmatch(r'\+(mj|mn)-(lt|ea)', name)
+                if not match:
+                    raise ValueError(f'Unsupported donor theme font {name}')
+                family = fonts.find('a:' + ('majorFont' if match[1] == 'mj' else 'minorFont'), NS)
+                face = family.find('a:' + ('latin' if match[2] == 'lt' else 'ea'), NS)
+                name = face.get('typeface') if face is not None else None
+                if not name and match[2] == 'ea' and prop.get('lang','').lower() in ('zh-cn','zh-sg'):
+                    face = family.find('a:font[@script="Hans"]', NS)
+                    name = face.get('typeface') if face is not None else None
+            if not name:
+                raise ValueError(f'Unresolved {channel} font; specify {channel}_font')
+            font.set('typeface', name)
+
+
 def explicit_native_component(target, source, node):
     """Allow a self-styled text/shape group to cross theme boundaries."""
     drawings = [tuple(xml(pkg['ppt/presentation.xml']).find(f'{{{P}}}sldSz').get(k) for k in ('cx', 'cy'))
@@ -225,6 +283,13 @@ def import_objects(target, plan_path, output):
             source_root = xml(source_data[srcpart])
             donor = target_object(source_root, item, source_slide)
             policy = item.get('style_policy', 'inheritance')
+            staging_donor = source
+            if item.get('materialize_styles'):
+                if policy != 'explicit_native':
+                    raise ValueError('materialize_styles requires explicit_native policy')
+                materialize_styles(source_data, srcpart, donor, item)
+                staging_donor = tmp / f'donor-{index}.pptx'
+                save_package(staging_donor, {**source_data, srcpart: dump_xml(source_root)})
             if policy == 'explicit_native':
                 if 'position_emu' not in item or 'protect_shape_ids' not in item:
                     raise ValueError('Explicit native import needs measured placement and protection')
@@ -252,7 +317,7 @@ def import_objects(target, plan_path, output):
             current = tmp / f'target-{index}.pptx'; save_package(current, data)
             staged = tmp / f'staged-{index}.pptx'
             marker = f'WorkbenchImport_{index}_{sha(source)[:12]}'
-            request = {'target': str(current), 'donor': str(source), 'target_part_number': physical_number(destpart),
+            request = {'target': str(current), 'donor': str(staging_donor), 'target_part_number': physical_number(destpart),
                        'source_part_number': physical_number(srcpart), 'source_name': source_name,
                        'marker': marker, 'output': str(staged)}
             request_path = tmp / f'request-{index}.json'; write_json(request_path, request)

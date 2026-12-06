@@ -131,6 +131,32 @@ def objects(root):
     return result
 
 
+def removal_ids(root, item):
+    requested = item.get('remove_shapes', [])
+    if not isinstance(requested, list) or any(not isinstance(i, str) for i in requested):
+        raise ValueError('remove_shapes must be a list of shape IDs')
+    nodes = objects(root)
+    protected = {str(item.get('title_shape_id', ''))}
+    protected.update(str(i) for i in item.get('protected_shape_ids', []))
+    protected.update(str(i) for field in ('retained_images', 'retained_data_objects') for i in item.get(field, {}))
+    from binding_audit import EDIT_TARGETS, shape_id
+    for field, (selector, marker, _) in EDIT_TARGETS.items():
+        protected.update(shape_id(edit, int(item['source_slide']), selector, marker)
+                         for edit in item.get(field, []))
+    protected.update(root.xpath('.//p:spTgt/@spid | .//a:stCxn/@id | .//a:endCxn/@id', namespaces=NS))
+    removed = set()
+    for ident in requested:
+        if ident not in nodes:
+            raise ValueError(f'Unknown remove_shapes ID {ident}')
+        node = nodes[ident]
+        descendants = set(node.xpath('.//p:cNvPr/@id', namespaces=NS))
+        parents = set(node.xpath('ancestor::p:grpSp/p:nvGrpSpPr/p:cNvPr/@id', namespaces=NS))
+        if parents & protected or descendants & (removed | protected) or node.xpath('.//p:ph[@type="title" or @type="ctrTitle"]', namespaces=NS):
+            raise ValueError(f'Cannot remove protected, edited or overlapping object {ident}')
+        removed.update(descendants)
+    return removed
+
+
 def geometry(node):
     transforms = node.xpath('./p:spPr/a:xfrm | ./p:xfrm | ./p:grpSpPr/a:xfrm', namespaces=NS)
     return X.tostring(transforms[0]).decode() if transforms else None
@@ -231,13 +257,23 @@ def replace_text(node, edit):
         ts[0].text = line
 
 
+SAFE_BLIP_EXT_URIS = {'{28A0092B-C50C-407E-A947-70E740481C1C}'}  # a14:useLocalDpi
+
+
+def has_unsupported_blip_ext(blip):
+    exts = blip.xpath('./a:extLst/a:ext', namespaces=NS)
+    if not exts:
+        return bool(blip.xpath('./a:extLst', namespaces=NS))
+    return any((ext.get('uri') or '').upper() not in SAFE_BLIP_EXT_URIS for ext in exts)
+
+
 def replace_image(data, part, root, edit, plan_dir):
     node = target_object(root, edit, edit['_source_slide'])
     fill = blip_fill_node(node)
     blips = fill.findall(f'{{{A}}}blip') if fill is not None else []
     if len(blips) != 1 or blips[0].get(f'{{{R}}}link'):
         raise ValueError('Only ordinary embedded pictures can be replaced')
-    if blips[0].xpath('./a:extLst', namespaces=NS):
+    if has_unsupported_blip_ext(blips[0]):
         raise ValueError('Picture has alternate image representations; replace explicitly in PowerPoint')
     if fill.find(f'{{{A}}}tile') is not None:
         raise ValueError('Tiled picture fills require explicit manual handling')
@@ -661,11 +697,16 @@ def apply(source, plan_path, output):
             source_index = int(item['source_slide'])
             root = xml(data[ref.part_name])
             original = xml(src_data[source_refs[source_index - 1].part_name])
+            removed = removal_ids(original, item)
             for edit in item.get('replacements', []):
                 replace_text(target_object(root, edit, source_index), edit)
             for edit in item.get('image_edits', []):
                 replace_image(data, ref.part_name, root, dict(edit, _source_slide=source_index), plan_path.parent)
             borrowed = [borrow_object(data, src_data, source_refs, root, ref.part_name, edit, plan_path.parent) for edit in item.get('borrow_objects', [])]
+            for ident in item.get('remove_shapes', []):
+                for tree in (original, root):
+                    node = objects(tree)[ident]
+                    node.getparent().remove(node)
             image_ids = {str(e.get('shape_id') or e['slot_id'].split('_sh')[-1]) for e in item.get('image_edits', [])}
             contain_ids = {str(e.get('shape_id') or e['slot_id'].split('_sh')[-1])
                            for e in item.get('image_edits', []) if (e.get('fit') in ('contain', 'stretch')
@@ -691,7 +732,7 @@ def apply(source, plan_path, output):
             if 'notes' in item:
                 apply_notes(data, ref.part_name, item['notes'])
             data[ref.part_name] = dump_xml(root)
-            audit.append({'output_slide': index, 'source_slide': source_index, 'purpose': item.get('purpose'), 'borrowed_shape_ids': borrowed, 'styles_preserved': True})
+            audit.append({'output_slide': index, 'source_slide': source_index, 'purpose': item.get('purpose'), 'borrowed_shape_ids': borrowed, 'removed_shape_ids': sorted(removed), 'styles_preserved': True})
         candidate = Path(tmp) / 'candidate.pptx'
         if any(navigation) or any('notes' in item for item in plan['slides']):
             prune(data)

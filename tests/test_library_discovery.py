@@ -203,3 +203,44 @@ class LibraryDiscoveryTests(unittest.TestCase):
             'powerpoint_flags': []})
         self.assertIn('试合', actions[0]['action'])
         self.assertEqual(actions[1]['shape_ids'], ['8', '9'])
+
+    def test_closing_page_use_matches_ending_without_explicit_role(self):
+        preview = self.root / f'{self.target.stem}-ending-previews'
+        preview.mkdir()
+        for i in range(1, 4):
+            Image.new('RGB', (320, 180), 'white').save(preview / f'slide-{i:03d}.png')
+        data = w.entries(self.target)
+        size = w.xml(data['ppt/presentation.xml']).find(f'{{{w.P}}}sldSz')
+        report = preview / 'render-report.json'
+        source_hash = w.sha(self.target)
+        w.write_json(report, {'source_sha256': source_hash, 'slides': 3, 'rendered_slides': [1, 2, 3],
+                              'canvas_emu': {'width': int(size.get('cx')), 'height': int(size.get('cy'))},
+                              'slide_images': {p.name: w.sha(p) for p in preview.glob('*.png')}})
+        pages = preview / 'pages.json'
+        w.write_json(pages, {'source_sha256': source_hash, 'render_report_sha256': w.sha(report), 'pages': [
+            {'slide': 3, 'pattern': 'title-led', 'page_role': 'ending', 'purpose': '结尾致谢',
+             'uses': ['结尾'], 'primary_shapes': [self.ids['title']], 'review_note': 'ending fixture'}]})
+        registry.ingest(self.target, self.library, previews=preview, page_labels=pages)
+        req = {'purpose': '结尾致谢', 'material_source': '结语',
+               'page': {'kind': 'points', 'page_use': '结尾', 'composition_pattern': 'title-led', 'title': '感谢各位老师'}}
+        found = library_discovery.discover(req, self.library)
+        self.assertEqual([p['source_slide'] for p in found['pages']], [3])
+
+    def test_research_profile_outranks_career_templates_in_discover_and_pool(self):
+        career_a, c_ids = make_template(self.root, 'career-a', '163A56')
+        research_b, r_ids = make_template(self.root, 'research-b', '163A57')
+        ca = self.register(career_a, c_ids, page_use='方法说明')
+        rb = self.register(research_b, r_ids, page_use='方法说明')
+        w.write_json(self.library / 'template-labels.json', {
+            ca['template_id']: {'name': '浅蓝职规', 'family': '浅蓝成长记录', 'design_source': ca['template_id'], 'purpose': '职规赛'},
+            rb['template_id']: {'name': '高级灰文献汇报', 'family': '高级灰学术汇报', 'design_source': rb['template_id'], 'purpose': '科研组会文献汇报'},
+        })
+        page = {'id': 'm1', 'kind': 'image-text', 'images': 1, 'page_use': '方法说明', 'source': '实验记录'}
+        req = {'profile': 'research', 'purpose': '科研汇报', 'material_source': '实验记录', 'pages': [page]}
+        found = library_discovery.discover(req, self.library)
+        self.assertEqual(found['template_families'][0]['family'], '高级灰学术汇报')
+        brief = self.root / 'research-brief.json'
+        w.write_json(brief, {'profile': 'research', 'messages': [page]})
+        pooled = page_selection.pool(self.registration['analysis'], brief, library=self.library)
+        names = [b['template_name'] for b in pooled['base_options']]
+        self.assertLess(names.index('高级灰文献汇报'), names.index('浅蓝职规'))

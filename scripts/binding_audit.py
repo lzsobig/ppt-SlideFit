@@ -142,7 +142,7 @@ def audit(source, plan, plan_dir, *, package=None, references=None):
         if 'binding_review' in item and not annotation:
             raise ValueError('Binding review has no hash-bound region annotations for this source page')
         if annotation:
-            protected = protected_targets(root, used, annotation.get('protected_shape_ids', []))
+            protected = protected_targets(root, used | set(item.get('remove_shapes', [])), annotation.get('protected_shape_ids', []))
             records = {o['shape_id']: o for o in scene['slides'][number - 1]['objects']}
             confirmed = reviewed_regions(item, annotation, records, targets)
         else:

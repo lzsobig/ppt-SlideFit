@@ -19,12 +19,23 @@ def child(parent, tag, first=False):
 
 def format_properties(node, rule):
     # Only explicit font changes replace script channels; alignment-only keeps them.
-    for tag in ('latin', 'ea', 'cs') if 'font' in rule else ():
+    channel_fonts = {}
+    if 'font' in rule:
+        channel_fonts = {'latin': rule['font'], 'ea': rule['font'], 'cs': rule['font']}
+    for tag, key in (('latin', 'latin_font'), ('ea', 'ea_font'), ('cs', 'cs_font')):
+        if key in rule:
+            channel_fonts[tag] = rule[key]
+    following_by_tag = {
+        'latin': './a:ea|./a:cs|./a:sym|./a:hlinkClick|./a:hlinkMouseOver|./a:rtl|./a:extLst',
+        'ea': './a:cs|./a:sym|./a:hlinkClick|./a:hlinkMouseOver|./a:rtl|./a:extLst',
+        'cs': './a:sym|./a:hlinkClick|./a:hlinkMouseOver|./a:rtl|./a:extLst',
+    }
+    for tag, typeface in channel_fonts.items():
         for old in node.findall(f'{{{w.A}}}{tag}'):
             node.remove(old)
-        font = w.X.Element(f'{{{w.A}}}{tag}', typeface=rule['font'])
-        # DrawingML font elements precede sym/hlink/extLst.
-        following = node.xpath('./a:sym|./a:hlinkClick|./a:hlinkMouseOver|./a:rtl|./a:extLst', namespaces=w.NS)
+        font = w.X.Element(f'{{{w.A}}}{tag}', typeface=typeface)
+        # DrawingML font elements follow latin -> ea -> cs -> sym/hlink/extLst.
+        following = node.xpath(following_by_tag[tag], namespaces=w.NS)
         node.insert(node.index(following[0]) if following else len(node), font)
     for setting, attr in [('bold', 'b'), ('italic', 'i'), ('baseline', 'baseline'), ('spacing', 'spc')]:
         if setting in rule:

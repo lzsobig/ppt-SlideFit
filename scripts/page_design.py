@@ -385,9 +385,9 @@ def concentrated_rhythm(pages):
 
 
 REVISION_ACTIONS = {
-    'low_content_density': '与同一论点的前后页试合，保留主证据的投影尺寸。',
-    'low_density_two_half_images': '核对两图是否真需并排比较。可合并时合页，仍需双图时共用图例并放大证据。',
-    'overloaded_content': '保留主结论和主证据，压缩重复说明或把次要信息转到附录，再换框或换页。',
+    'low_content_density': '信息充分性不足：能进一页就进一页。与同论点前后页试合并，或换高承载复合原页补足定量对照、口径与结论。',
+    'low_density_two_half_images': '禁止纯双大图水页：能进一页就进一页，同屏补足量化指标、差异解读与边界；仍需双图时共用图例并放大证据。',
+    'overloaded_content': '信息必要性不足：保留主结论、核心差值与主证据，删掉重复复述与套话或将次要推导转附录，不靠缩字硬塞。',
     'repeated_layout': '核对这些页是否共享同尺度或读法。其他内容调整主图、图文比例或阅读顺序。',
     'concentrated_visual_family': '检查间隔复用或镜像后仍同构的几页。优先把相同论点和证据合页，换成真正适合内容的阅读方式。',
     'small_projected_text': '在实际放映画面查看小字。先提炼文字或换框，正文不要缩成注脚。',

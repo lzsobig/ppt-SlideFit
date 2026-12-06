@@ -111,12 +111,14 @@ def base_outline(analysis, brief, page_catalog=None):
 
 def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), templates=(), component_requests=()):
     """Reuse the registry as the pool and keep each native base deck independently executable."""
-    from library_discovery import component_matches, local_entries, page_matches
+    from library_discovery import component_matches, local_entries, page_matches, template_profile_affinity
     from recommend import load_primary
 
     root = w.component_library_root(library)
     primary = load_primary(analysis)
-    messages = w.read_json(brief)['messages']
+    brief_data = w.read_json(brief)
+    messages = brief_data['messages']
+    profile = brief_data.get('profile')
     provided = {w.sha(path): Path(path).resolve() for path in templates}
     ids = list(dict.fromkeys([primary['sha256'], *template_ids, *provided])) if template_ids or provided else None
     entries, warnings = local_entries(root, ids)
@@ -130,7 +132,7 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
     all_rows = []
     for message, match in zip(messages, base['matches']):
         own = match['primary_candidates']
-        reviewed = page_matches(message, entries, primary['sha256'], include_role_exclusions=True)
+        reviewed = page_matches(message, entries, primary['sha256'], include_role_exclusions=True, profile=profile)
         others = [candidate for candidate in reviewed if candidate['template_id'] != primary['sha256']]
         for ident, template in raw.items():
             candidates = [score_slide(message, slide) for slide in template['slides']]
@@ -196,11 +198,14 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
         purpose_matches = sum(tier(p['proposed'])[0] for p in covered)
         composition_matches = sum(tier(p['proposed'])[1] for p in covered)
         source = entries[ident]['primary']['path'] if ident in entries else str(provided.get(ident, primary['path']))
+        aff = template_profile_affinity(entries.get(ident, {}), profile) if ident in entries else 0
         alternatives.append({'template_id': ident, 'template_name': entries.get(ident, {}).get('name', Path(source).stem),
-                             'source_pptx': source,
+                             'source_pptx': source, 'profile_affinity': aff,
                              'fitting_pages': len(covered), 'semantic_matches': matches, 'purpose_matches': purpose_matches,
+                             'visual_fit_score': sum(p['proposed'].get('visual_fit', {}).get('score_adjustment', 0) for p in covered),
                              'composition_matches': composition_matches, 'reviewed_pages': reviewed, **outline})
-    alternatives.sort(key=lambda a: (-a['fitting_pages'], -a['purpose_matches'], -a['composition_matches'], -a['reviewed_pages'],
+    alternatives.sort(key=lambda a: (-a['fitting_pages'], -a['profile_affinity'], -a['purpose_matches'],
+                                     -a['composition_matches'], -a['visual_fit_score'], -a['reviewed_pages'],
                                      a['template_id'] != primary['sha256'], a['template_id']))
     return {'schema': 'ppt-slidefit-template-pool.v1', 'primary_sha256': primary['sha256'],
             'brief_sha256': w.sha(brief), 'matches': all_rows, 'base_options': alternatives,

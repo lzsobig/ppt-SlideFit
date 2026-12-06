@@ -61,6 +61,23 @@ class TypographyTests(unittest.TestCase):
         t.style_shape(shape, {'font': '微软雅黑', 'remove_empty_paragraphs': True})
         self.assertEqual(len(shape.xpath('./p:txBody/a:p', namespaces=t.w.NS)), 1)
 
+    def test_dual_script_font_channels_and_spacing_override(self):
+        prop = t.w.xml(f'<a:rPr xmlns:a="{t.w.A}" spc="300"><a:latin typeface="Arial"/><a:ea typeface="宋体"/><a:cs typeface="Arial"/><a:extLst/></a:rPr>'.encode())
+        t.format_properties(prop, {'latin_font': 'Times New Roman', 'ea_font': '微软雅黑', 'spacing': 0})
+        self.assertEqual(prop.get('spc'), '0')
+        self.assertEqual(prop.find(f'{{{t.w.A}}}latin').get('typeface'), 'Times New Roman')
+        self.assertEqual(prop.find(f'{{{t.w.A}}}ea').get('typeface'), '微软雅黑')
+        self.assertEqual(prop.find(f'{{{t.w.A}}}cs').get('typeface'), 'Arial')
+        self.assertEqual([t.w.X.QName(v).localname for v in prop], ['latin', 'ea', 'cs', 'extLst'])
+
+    def test_safe_use_local_dpi_ext_allowed_and_svg_rejected(self):
+        dpi_blip = t.w.xml(f'<a:blip xmlns:a="{t.w.A}"><a:extLst><a:ext uri="{{28A0092B-C50C-407E-A947-70E740481C1C}}"/></a:extLst></a:blip>'.encode())
+        svg_blip = t.w.xml(f'<a:blip xmlns:a="{t.w.A}"><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"/></a:extLst></a:blip>'.encode())
+        test_blip = t.w.xml(f'<a:blip xmlns:a="{t.w.A}"><a:extLst><a:ext uri="{{TEST-LOCAL-DPI}}"/></a:extLst></a:blip>'.encode())
+        self.assertFalse(t.w.has_unsupported_blip_ext(dpi_blip))
+        self.assertTrue(t.w.has_unsupported_blip_ext(svg_blip))
+        self.assertTrue(t.w.has_unsupported_blip_ext(test_blip))
+
 
 if __name__ == '__main__':
     unittest.main()

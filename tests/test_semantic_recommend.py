@@ -82,6 +82,23 @@ class SemanticRecommendationTests(unittest.TestCase):
         w.write_json(path, board)
         return path, board
 
+    def test_primary_image_ratio_and_composite_text_capacity(self):
+        slide = w.read_json(self.analysis)['slides'][0]
+        from copy import deepcopy
+        msg = dict(self.message, main_image_aspect_ratio=2.0, points=['下降 5%', '提高 8%'])
+        wide = deepcopy(slide)
+        narrow = deepcopy(slide)
+        for target, width in ((wide, 200), (narrow, 30)):
+            for obj in target['objects']:
+                if obj.get('image'):
+                    obj['geometry_xml'] = f'<a:xfrm xmlns:a="{w.A}"><a:ext cx="{width}" cy="100"/></a:xfrm>'
+        a, b = (recommend.score_slide(msg, row) for row in (wide, narrow))
+        self.assertGreater(a['score'], b['score'])
+        self.assertTrue(a['visual_fit']['composite_requested'])
+        self.assertGreater(a['visual_fit']['interpretation_slots'], 0)
+        with self.assertRaises(ValueError):
+            recommend.score_slide(dict(msg, main_image_aspect_ratio=0), slide)
+
     def test_semantics_are_used_before_shortlisting_and_only_when_fit(self):
         self.assertEqual([c['source_slide'] for c in self.candidates()], [1, 2, 3])
         candidates = self.candidates(self.catalog)

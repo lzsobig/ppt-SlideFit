@@ -77,6 +77,20 @@ class StoryboardTests(unittest.TestCase):
             if key.startswith(('ppt/slideMasters/', 'ppt/slideLayouts/', 'ppt/theme/')):
                 self.assertEqual(value, data[key])
 
+    def test_compiled_plan_carries_reviewed_dispositions(self):
+        plan = self.ready()
+        page = plan['pages'][0]
+        page['visual'] = {'mode': 'text-only', 'reason': 'Use only the method explanation', 'images': []}
+        page['remove_shapes'] = [self.ids['picture']]
+        w.write_json(self.path, plan)
+        fill = self.root / 'fill-clean.json'
+        board.compile_plan(self.path, fill)
+        compiled = w.read_json(fill)['slides'][0]
+        self.assertEqual(compiled['remove_shapes'], [self.ids['picture']])
+        self.assertEqual(compiled['retained_images'], {})
+        self.assertEqual(compiled['retained_data_objects'], {})
+        self.assertEqual(compiled['title_shape_id'], self.ids['title'])
+
     def test_stale_material_is_rejected(self):
         self.ready()
         self.image.write_bytes(b'changed')

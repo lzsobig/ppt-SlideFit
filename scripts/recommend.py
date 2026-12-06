@@ -18,6 +18,19 @@ ACKNOWLEDGEMENT_LINE = re.compile(
     r'^\s*(?:谢谢(?:大家|各位(?:老师)?)?|感谢(?:聆听|观看|各位老师)|thank(?:s| you)(?: for listening)?|q\s*&\s*a)'
     r'[\s!！.。]*$', re.IGNORECASE | re.MULTILINE,
 )
+CLOSING_USES = {'结尾', '致谢', '致谢结尾', '结束', '结束页', 'closing', 'ending'}
+
+
+def is_closing_message(message):
+    role = message.get('role')
+    if role == 'closing':
+        return True
+    if role in ('cover', 'section', 'appendix'):
+        return False
+    page_use = (message.get('page_use') or '').strip().casefold()
+    if page_use in CLOSING_USES:
+        return True
+    return not has_body(message) and bool(ACKNOWLEDGEMENT_LINE.search(message.get('title') or ''))
 
 
 def native_page_type(candidate):
@@ -38,7 +51,7 @@ def page_role_issue(message, candidate):
     pattern = (candidate.get('template_semantics') or {}).get('pattern')
     if kind == 'cover' or role == 'cover':
         forbidden = ('ending_candidate', 'toc_candidate')
-    elif role == 'closing':
+    elif is_closing_message(message):
         forbidden = ('cover_candidate', 'toc_candidate')
         if (native == 'ending_candidate' and has_body(message)
                 and not (candidate.get('page_use_match') or candidate.get('composition_match'))
@@ -61,7 +74,8 @@ def page_priority(message, candidate, target=None):
     desired = None
     if kind == 'cover' or role == 'cover':
         desired = 'cover_candidate'
-    elif role == 'closing' and not has_body(message):
+    elif is_closing_message(message) and (
+            not has_body(message) or (message.get('page_use') or '').strip().casefold() in CLOSING_USES):
         desired = 'ending_candidate'
     elif kind == 'section' or role == 'section':
         desired = 'chapter_candidate'
@@ -99,6 +113,31 @@ def picture_frame_fits(obj, minimum):
     extent = xml(geometry.encode('utf-8')).find('a:ext', namespaces=NS)
     return extent is not None and all(int(extent.get(key, 0)) >= float(points) * 12700
                                       for key, points in zip(('cx', 'cy'), minimum))
+
+
+def visual_fit(message, pictures, bodies):
+    """Estimate retained image area under contain and room for independent interpretations."""
+    ratio = message.get('main_image_aspect_ratio')
+    fractions = []
+    if ratio is not None:
+        if not finite_number(ratio) or ratio <= 0:
+            raise ValueError('main_image_aspect_ratio must be a positive width / height')
+        for picture in pictures:
+            transform = picture.get('geometry_xml')
+            extent = xml(transform.encode()).find('a:ext', namespaces=NS) if transform else None
+            if extent is not None and int(extent.get('cy')) > 0 and int(extent.get('cx')) > 0:
+                frame = int(extent.get('cx')) / int(extent.get('cy'))
+                fractions.append(min(frame / ratio, ratio / frame))
+    image_use = max(fractions, default=None)
+    points = message.get('points', [])
+    composite = bool(message.get('images', int(message['kind'] == 'image-text')) and len(points) >= 2)
+    usable = sum((capacity(slot) or 0) >= max(_visual_width(point) for point in points)
+                 for slot in bodies) if composite else 0
+    bonus = 8 * min(2, usable) if composite else 0
+    if image_use is not None:
+        bonus -= 40 * (1 - image_use)
+    return {'main_image_area_fraction': image_use, 'interpretation_slots': usable,
+            'composite_requested': composite, 'score_adjustment': round(bonus, 2)}
 
 
 def score_slide(message, slide):
@@ -147,8 +186,10 @@ def score_slide(message, slide):
         elif len(slots) > 4: score -= 20
     if kind not in {'chart', 'table'} and (slide.get('charts') or slide.get('tables')):
         issues.append('existing_data_objects_need_explicit_keep_or_update'); score -= 15
+    layout_fit = visual_fit(message, pictures, bodies)
+    score += layout_fit['score_adjustment']
     candidate = {
-        'source_slide': slide['slide_index'], 'score': round(score, 1),
+        'visual_fit': layout_fit, 'source_slide': slide['slide_index'], 'score': round(score, 1),
         'page_type': slide.get('page_type'), 'source_summary': slide.get('text_summary'),
         'issues': issues, 'estimated_fit': not issues,
         'capacity': {'text_paragraph_slots': paragraph_slots, 'body_visual_units_estimate': round(body_capacity, 1),

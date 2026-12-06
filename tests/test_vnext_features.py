@@ -26,6 +26,22 @@ class VNextTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
 
+    def test_materialize_donor_theme_color_and_fonts(self):
+        import import_objects as importer
+        source, _ = make_template(self.folder)
+        package = w.entries(source)
+        part = w.refs(source)[0].part_name
+        node = w.xml(f'<p:sp xmlns:p="{w.P}" xmlns:a="{w.A}"><p:spPr><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="75000"/></a:schemeClr></a:solidFill></p:spPr><p:txBody><a:p><a:r><a:rPr lang="zh-CN"><a:latin typeface="+mj-lt"/><a:ea typeface="+mn-ea"/></a:rPr><a:t>校准</a:t></a:r></a:p></p:txBody></p:sp>'.encode())
+        importer.materialize_styles(package, part, node, {})
+        rgb = node.find('.//a:srgbClr', w.NS)
+        self.assertEqual(rgb.get('val'), '000000')
+        self.assertEqual(rgb[0].get('val'), '75000')
+        for channel in ('latin', 'ea'):
+            face = node.find('.//a:' + channel, w.NS).get('typeface')
+            self.assertTrue(face and not face.startswith('+'))
+        importer.materialize_styles(package, part, node, dict(latin_font='Times New Roman', ea_font='微软雅黑'))
+        self.assertEqual(node.find('.//a:ea', w.NS).get('typeface'), '微软雅黑')
+
     def test_native_shape_fill_preserves_effect_and_readback(self):
         source, ids = make_template(self.folder)
         data = w.entries(source)

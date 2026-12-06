@@ -131,7 +131,7 @@ def checked(path):
         allowed = {'message_id', 'title', 'takeaway', 'composition', 'source_slide', 'selection_reason',
                    'reviewed', 'candidates', 'title_shape_id', 'text_bindings', 'retained_images',
                    'visual', 'table_edits', 'chart_edits', 'retained_data_objects', 'notes', 'slide_links', 'narrative', 'library_candidates', 'component_bindings',
-                   'binding_review'}
+                   'binding_review', 'remove_shapes'}
         if set(page) - allowed:
             raise ValueError('Unknown page instructions: ' + ', '.join(sorted(set(page) - allowed)))
         if page.get('reviewed') is not True:
@@ -206,8 +206,8 @@ def checked(path):
                 raise ValueError('Image slots must be distinct and cannot overlap text bindings')
             seen.add(shape_id)
             node = w.target_object(root, {'shape_id': shape_id}, number)
-            blips = node.xpath('./p:blipFill/a:blip', namespaces=w.NS)
-            if node.tag != f'{{{w.P}}}pic' or len(blips) != 1 or not blips[0].get(f'{{{w.R}}}embed') or blips[0].get(f'{{{w.R}}}link') or blips[0].xpath('./a:extLst', namespaces=w.NS):
+            blips = node.xpath('./p:blipFill/a:blip | ./p:spPr/a:blipFill/a:blip', namespaces=w.NS)
+            if len(blips) != 1 or not blips[0].get(f'{{{w.R}}}embed') or blips[0].get(f'{{{w.R}}}link') or any(ext.get('uri') not in w.SAFE_BLIP_EXT_URIS for ext in blips[0].xpath('./a:extLst/a:ext', namespaces=w.NS)):
                 raise ValueError('Choose a compatible original embedded picture frame')
             crop = image.get('crop_center', [.5, .5])
             if not isinstance(crop, list) or len(crop) != 2 or any(type(v) not in {int, float} or not math.isfinite(v) or not 0 <= v <= 1 for v in crop):
@@ -220,11 +220,19 @@ def checked(path):
                 raise ValueError('Evidence images must use contain to preserve visible content')
             edits.append({'shape_id': shape_id, 'path': asset['path'], 'image_sha256': asset['sha256'],
                           'crop_center': crop, 'fit': fit})
-        pictures = {i for i, n in w.objects(root).items() if n.tag == f'{{{w.P}}}pic'}
+            if image.get('evidence_id'):
+                edits[-1].update(evidence_id=image['evidence_id'], asset_sha256=asset['sha256'])
+        removed = w.removal_ids(root, page)
+        nodes = w.objects(root)
+        pictures = {i for i, n in nodes.items() if w.blip_fill_node(n) is not None} - removed
+        groups = {i for i, n in nodes.items() if n.tag == f'{{{w.P}}}grpSp'}
         retained = page.get('retained_images', {})
-        if not isinstance(retained, dict) or any(i not in pictures or i in seen or not nonempty(reason) for i, reason in retained.items()):
+        if not isinstance(retained, dict) or any(i not in pictures | groups or i in seen or not nonempty(reason) for i, reason in retained.items()):
             raise ValueError('retained_images must identify untouched original pictures with explicit reasons')
-        if pictures != {e['shape_id'] for e in edits} | set(retained):
+        covered = set(retained)
+        for group in groups & covered:
+            covered.update(nodes[group].xpath('.//p:cNvPr/@id', namespaces=w.NS))
+        if pictures != {e['shape_id'] for e in edits} | (pictures & covered):
             raise ValueError('Every original picture must be replaced or explicitly retained after review')
         data_objects = {i for i, n in w.objects(root).items()
                         if n.tag == f'{{{w.P}}}graphicFrame'
@@ -253,14 +261,17 @@ def checked(path):
                     raise ValueError('Data edit targets the wrong native object type')
                 edited_data.add(target)
             data_edits[field] = values
-        if data_objects != edited_data | set(retained_data):
+        if data_objects - removed != edited_data | set(retained_data):
             raise ValueError('Every original chart/table must be updated or explicitly retained')
         used = {e['shape_id'] for e in replacements}
         remaining = [o for o, n in w.objects(root).items() if n.xpath('./p:txBody//a:t', namespaces=w.NS) and o not in used]
         if remaining:
             warnings.append({'message_id': ident, 'kind': 'remaining_template_text_review', 'shape_ids': remaining})
         slide = {'source_slide': number, 'purpose': page['selection_reason'],
-                 'replacements': replacements, 'image_edits': edits, **data_edits}
+                 'replacements': replacements, 'image_edits': edits, **data_edits, 'title_shape_id': page['title_shape_id'],
+                 'retained_images': retained, 'retained_data_objects': retained_data,
+                 'remove_shapes': page.get('remove_shapes', []), 'profile': content.get('profile'),
+                 'role': messages[ident].get('role'), 'page_use': messages[ident].get('page_use', '')}
         if 'notes' in page:
             slide['notes'] = page['notes']
         if 'slide_links' in page:
@@ -343,7 +354,7 @@ def compile_plan(path, output):
         raise ValueError('Fill plan must be new')
     board, slides, warnings = checked(path)
     result = native_plan(board, slides, path)
-    result['storyboard_binding'] = {'schema': 'ppt-slidefit-storyboard-binding.v2',
+    result['storyboard_binding'] = {'schema': 'ppt-slidefit-storyboard-binding.v3',
                                     'path': str(Path(path).resolve()), 'sha256': w.sha(path),
                                     'plan_sha256': digest(result)}
     w.write_json(output, result)
@@ -364,6 +375,16 @@ def verify_binding(plan):
     if digest(content) != binding['plan_sha256'] or w.sha(binding['path']) != binding['sha256']:
         raise ValueError('Storyboard or compiled fill plan changed; compile again')
     board, slides, _ = checked(binding['path'])
+    if binding.get('schema') in (None, 'ppt-slidefit-storyboard-binding.v2'):
+        for slide, previous in zip(slides, plan['slides']):
+            for key in ('retained_images', 'retained_data_objects', 'title_shape_id', 'remove_shapes',
+                        'profile', 'role', 'page_use'):
+                if key not in previous:
+                    slide.pop(key, None)
+            for edit, previous_edit in zip(slide['image_edits'], previous['image_edits']):
+                for key in ('evidence_id', 'asset_sha256'):
+                    if key not in previous_edit:
+                        edit.pop(key, None)
     if 'schema' not in binding and slides != plan['slides']:
         # Earlier compiler output omitted fit; the executor used its cover default.
         for page, slide in zip(board['pages'], slides):
