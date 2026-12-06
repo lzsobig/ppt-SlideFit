@@ -1439,9 +1439,12 @@ def render_page(slide, spec, number, meta, block):
                'center', name='分区底条文字')
         pad = region.get('pad', 0.1 if fill not in (None, 'none') else 0.0)
         if region.get('head'):
-            _head(slide, region['head'], xi + pad, ry + top + pad, wi - 2 * pad, 0.42,
+            head_width = wi - 2 * pad
+            text_width_in = head_width - (0.75 if region.get('num') else 0.24)
+            head_h = max(0.42, measure(region['head'], SIZE['head'], text_width_in, True, spacing=1.2)[1] + 0.10)
+            _head(slide, region['head'], xi + pad, ry + top + pad, head_width, head_h,
                   region.get('num') if not region.get('band') else None, region.get('head_style', 'fill'))
-            top += 0.42 + pad
+            top += head_h + pad
         if region.get('title'):
             tx(slide, region['title'], xi + pad, ry + top + 0.04, wi - 2 * pad, 0.36, SIZE['head'], NAVY, True,
                'center', name='分区标题')
@@ -1452,8 +1455,20 @@ def render_page(slide, spec, number, meta, block):
                  for it in region.get('items', [])]          # 表格撑满分区，不留半截空白
         if items and region.get('grow') and all(layouts.natural_height(it, wi - 2 * pad) is not None for it in items):
             items = [dict(it, grow=True) if it['type'] in GROWABLE and 'h' not in it else it for it in items]
+        gap = region.get('gap', 0.1)
+        if slot == 'side' and len(items) == 2 and all(it['type'] == 'section' and
+                not any(k in it for k in ('h', 'size', 'grow')) for it in items):
+            # Allocate only heights that both the estimator and the renderer use.
+            width = wi - 2 * pad
+            size = SIZE['markers']
+            while size >= AUTOFIT_MIN:
+                heights = [_section_h(it, size, width) for it in items]
+                if sum(heights) + gap <= avail:
+                    items = [dict(it, size=size, h=h) for it, h in zip(items, heights)]
+                    break
+                size = round(size - 0.6, 1)
         layouts.CURRENT_REGION = slot
-        layouts.stack(items, xi + pad, ry + inner_top, wi - 2 * pad, avail, place, region.get('gap', 0.1),
+        layouts.stack(items, xi + pad, ry + inner_top, wi - 2 * pad, avail, place, gap,
                       region.get('valign', 'middle'), f"分区 '{slot}'" if fill not in (None, 'none') else None)
     if spec.get('summary'):
         summary(slide, spec['summary'], summary_y)

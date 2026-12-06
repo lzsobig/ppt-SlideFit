@@ -210,6 +210,18 @@ def pixel_occupancy(image):
     xs = [x for x, count in enumerate(cols) if count >= max(2, height*.012)]
     left, right, top, bottom = ((xs[0]/width, 1-(xs[-1]+1)/width, ys[0]/height, 1-(ys[-1]+1)/height)
                                 if xs and ys else (.5, .5, .5, .5))
+    interior_gap = 0.0
+    if ys and ys[-1] > ys[0]:
+        thresh_row = max(2, width * .012)
+        run = max_run = 0
+        for y in range(ys[0], ys[-1] + 1):
+            if rows[y] < thresh_row:
+                run += 1
+                if run > max_run:
+                    max_run = run
+            else:
+                run = 0
+        interior_gap = max_run / height
     directions = []
     if min(left, right) > .20:
         directions.append('left_right_empty')
@@ -219,9 +231,12 @@ def pixel_occupancy(image):
         directions.append('bottom_empty')
     if top > .30:
         directions.append('top_empty')
+    if interior_gap > .24:
+        directions.append('interior_horizontal_gap')
     return {'ink_ratio': round(sum(flags)/(width*height), 4),
             'content_bbox_ratio': round((1-left-right)*(1-top-bottom), 4),
-            'max_empty_band_ratio': round(max(left, right, top, bottom), 4),
+            'interior_gap_ratio': round(interior_gap, 4),
+            'max_empty_band_ratio': round(max(left, right, top, bottom, interior_gap), 4),
             'empty_bands': dict(zip(('left', 'right', 'top', 'bottom'), (round(value, 4) for value in (left, right, top, bottom)))),
             'empty_directions': directions, 'background_rgb': [round(channel) for channel in background]}
 
@@ -487,7 +502,7 @@ def concentrated_rhythm(pages):
 REVISION_ACTIONS = {
     'picture_box_underfilled': '保持原图不裁证据：上下双子图拆成左右各半宽，或换匹配图形比例的原生图框。',
     'low_canvas_occupancy': '检查正文真实留白；优先把同一结论的证据、定量解释和边界放在一起，不填装饰。',
-    'visual_whitespace': '核查标出的实渲空白位置，匹配图框比例或重排双图和定量解释；保留必要的留白。',
+    'visual_whitespace': '核查标出的实渲空白位置，匹配图框比例、放大主图、换高密度网格版式或合并相邻页；严禁靠底边新增孤立句子拉大包围盒过检。',
     'low_content_density': '信息充分性不足：能进一页就进一页。与同论点前后页试合并，或换高承载复合原页补足定量对照、口径与结论。',
     'low_density_two_half_images': '禁止纯双大图水页：能进一页就进一页，同屏补足量化指标、差异解读与边界；仍需双图时共用图例并放大证据。',
     'overloaded_content': '信息必要性不足：保留主结论、核心差值与主证据，删掉重复复述与套话或将次要推导转附录，不靠缩字硬塞。',

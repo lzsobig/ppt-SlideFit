@@ -120,3 +120,21 @@ class WhitespaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No uninterrupted white band'):
             restack_horizontal_panels(source, self.folder)
         self.assertFalse(list(self.folder.glob('*_horiz.png')))
+
+    def test_interior_horizontal_gap_catches_lone_bottom_line_gaming(self):
+        gaming = Image.new('RGB', (1000, 600), '#ede6db')
+        draw = ImageDraw.Draw(gaming)
+        draw.rectangle((60, 90, 940, 210), fill='#1d384a')
+        draw.rectangle((60, 520, 940, 550), fill='#1d384a')
+        gaming.save(self.folder / 'slide-001.png')
+
+        dense = Image.new('RGB', (1000, 600), '#ede6db')
+        d2 = ImageDraw.Draw(dense)
+        d2.rectangle((60, 90, 940, 320), fill='#1d384a')
+        d2.rectangle((60, 350, 940, 550), fill='#1d384a')
+        dense.save(self.folder / 'slide-002.png')
+
+        report = page_design.visual_occupancy_report(self.folder)
+        self.assertEqual([1], [row['slide'] for row in report['whitespace_candidates']])
+        self.assertIn('interior_horizontal_gap', report['whitespace_candidates'][0]['empty_directions'])
+        self.assertGreater(report['whitespace_candidates'][0]['interior_gap_ratio'], 0.24)

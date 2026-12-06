@@ -39,6 +39,10 @@ def ink_mask(rgb, threshold):
     return ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value > threshold else 0)
 
 
+class MultiplePanelsError(ValueError):
+    pass
+
+
 def _detect_vertical_panels(path, *, min_gap_px=18):
     path = Path(path)
     if type(min_gap_px) is not int or min_gap_px < 1:
@@ -57,6 +61,14 @@ def _detect_vertical_panels(path, *, min_gap_px=18):
             if y-start >= min_gap_px and start and y < height:
                 gaps.append((start, y))
             start = None
+    boundaries = [0] + [(a+b)//2 for a,b in gaps] + [height]
+    substantial = []
+    for first,last in zip(boundaries,boundaries[1:]):
+        box = mask.crop((0,first,width,last)).getbbox()
+        if box and box[3]-box[1] >= height*.15 and box[2]-box[0] >= width*.45:
+            substantial.append(box)
+    if len(substantial) >= 3:
+        raise MultiplePanelsError('Three or more stacked panels require manual splitting')
     middle = [(top, bottom) for top, bottom in gaps if .35 <= (top+bottom)/(2*height) <= .65
               and mask.crop((0, 0, width, top)).getbbox() and mask.crop((0, bottom, width, height)).getbbox()]
     if not middle:
@@ -222,6 +234,10 @@ def prepare_figure(path, out_dir, *, target_ratio=None, layout_mode='auto', thre
     if target_ratio is not None and img_ratio < 0.85 and target_ratio > 1.25:
         try:
             _detect_vertical_panels(path, min_gap_px=min_gap_px)
+        except MultiplePanelsError:
+            rec = trim(path, out_dir, thresh, pad_ratio, max_w, quality, dry)
+            rec.update(action='keep_vertical_multi_panel', recommendation='保留完整竖图，请人工核对并拆分面板')
+            return rec
         except ValueError:
             rec = trim(path, out_dir, thresh, pad_ratio, max_w, quality, dry)
             rec.update(action='keep_vertical_use_narrow_box', img_ratio=round(img_ratio, 4),
@@ -229,7 +245,15 @@ def prepare_figure(path, out_dir, *, target_ratio=None, layout_mode='auto', thre
                        recommendation='未找到安全水平白带，保留原竖图，请改用窄竖图框（图占 35%–40%）')
             return rec
         if layout_mode in {'auto', 'single_wide'}:
-            rec = restack_horizontal_panels(path, out_dir, min_gap_px=min_gap_px, dry=dry)
+            preview = restack_horizontal_panels(path, out_dir, min_gap_px=min_gap_px, dry=True)
+            w, h = preview['to']
+            new_ratio = w / h
+            original_ratio = probe['from'][0] / probe['from'][1]
+            if min(new_ratio/target_ratio, target_ratio/new_ratio) <= min(original_ratio/target_ratio, target_ratio/original_ratio):
+                rec = trim(path, out_dir, thresh, pad_ratio, max_w, quality, dry)
+                rec.update(action='keep_vertical_use_narrow_box', recommendation='横拼未改善目标图框适配度')
+                return rec
+            rec = preview if dry else restack_horizontal_panels(path, out_dir, min_gap_px=min_gap_px)
             rec.update(action='restack_horizontal', img_ratio=round(img_ratio, 4),
                        target_ratio=round(target_ratio, 4))
             return rec

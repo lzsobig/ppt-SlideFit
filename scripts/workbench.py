@@ -883,7 +883,7 @@ def doctor():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
-    a = sub.add_parser('doctor'); a.add_argument('--against-install')
+    a = sub.add_parser('doctor'); a.add_argument('--against-install'); a.add_argument('--check-library', action='store_true'); a.add_argument('--library')
     a = sub.add_parser('analyze'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('portrait', help='Profile an unregistered PPTX'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('apply'); a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
@@ -929,6 +929,7 @@ def main():
     a.add_argument('--brief')
     a.add_argument('--images', nargs='*', default=[])
     a.add_argument('--library')
+    a.add_argument('--include-unlabeled', action='store_true')
     a.add_argument('--top-k', type=int, default=3)
     a.add_argument('--allow-third-party-crest', action='store_true')
     a.add_argument('-o', '--output')
@@ -955,6 +956,9 @@ def main():
     args = p.parse_args()
     if args.cmd == 'doctor':
         result = doctor()
+        if args.check_library:
+            from library_discovery import library_health
+            result['library'] = library_health(args.library)
         if args.against_install:
             result['source_comparison'] = compare_install(Path(__file__).resolve().parents[1], args.against_install)
             result['passed'] = result['source_comparison']['passed']
@@ -1063,7 +1067,7 @@ def main():
                     ratios.append(im.width / im.height)
         result = select_template(args.library, profile=profile, query=args.query, tone=args.tone,
                                  density=args.density, image_ratios=ratios,
-                                 allow_third_party_crest=args.allow_third_party_crest, top_k=args.top_k)
+                                 allow_third_party_crest=args.allow_third_party_crest, top_k=args.top_k, include_unlabeled=args.include_unlabeled)
         if args.output:
             write_json(args.output, result)
     else:

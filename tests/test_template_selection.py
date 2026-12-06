@@ -71,6 +71,40 @@ class TemplateSelectionAndPrepTests(unittest.TestCase):
         res_career = ld.select_template(lib, profile='career')
         self.assertEqual('Career Deck', res_career['selected']['name'])
 
+    def test_library_admission_and_doctor(self):
+        import subprocess
+        lib = self.folder / 'lib'
+        ids = [reg.ingest(self._make_pptx(f'{n}.pptx', (n+2, 2)), library=lib)['template_id']
+               for n in range(4)]
+        labels = {ids[0]: {'name': 'main'}, ids[1]: {'archived': True}, ids[2]: {'donor_only': True}}
+        (lib / 'template-labels.json').write_text(json.dumps(labels), encoding='utf-8')
+        result = ld.select_template(lib)
+        self.assertEqual([ids[0]], [r['template_id'] for r in result['candidates']])
+        self.assertIn(ids[3], [r['template_id'] for r in result['warnings']])
+        self.assertEqual({ids[0], ids[3]}, {r['template_id'] for r in ld.select_template(
+            lib, include_unlabeled=True)['candidates']})
+        output = subprocess.check_output([sys.executable, str(Path(ld.__file__).with_name('workbench.py')),
+                                          'doctor', '--check-library', '--library', str(lib)])
+        self.assertEqual(json.loads(output)['library'], dict(total=4, main_templates=1, donor_libraries=1,
+                                                            archived=1, unlabeled=[ids[3]]))
+
+    def test_three_stacked_panels_and_unhelpful_restack(self):
+        for count in (2, 3):
+            path = self.folder / f'{count}.png'
+            image = Image.new('RGB', (330, 540), 'white')
+            draw = ImageDraw.Draw(image)
+            for i in range(count):
+                top = 10 + i * (520 // count)
+                draw.rectangle((10, top, 319, top + 95), outline='black', width=3)
+            image.save(path)
+            # Each panel is deliberately wide; joining them worsens a modest landscape target.
+            target = 1.3
+            result = prepare_figure(path, self.folder / 'figures', target_ratio=target)
+            if count == 3:
+                self.assertEqual('keep_vertical_multi_panel', result['action'])
+            else:
+                self.assertNotEqual('restack_horizontal', result['action'])
+
     def test_prepare_figure_branches(self):
         stacked = self.folder / 'stacked.png'
         img = Image.new('RGB', (600, 840), 'white')

@@ -26,6 +26,19 @@ class BluewhiteFusionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_four_column_headings_have_two_renderable_lines(self):
+        content = {'title':'阶段方法', 'slides': [{'style':'info', 'title':'方法', 'layout':'info_four',
+                   'regions':{key:{'head':'阶段一：拓扑与分池抽样', 'items':[]} for key in 'abcd'}}]}
+        source = self.root / 'four.json'
+        source.write_text(json.dumps(content), encoding='utf-8')
+        out = self.root / 'four.pptx'
+        build_deck(source, out)
+        heads = [s for s in Presentation(out).slides[0].shapes if s.name == '小标题']
+        self.assertEqual(4, len(heads))
+        for head in heads:
+            self.assertGreaterEqual(head.height.pt - head.text_frame.margin_top.pt -
+                                    head.text_frame.margin_bottom.pt, 53.7)
+
     def test_trim_margins_removes_white_padding_and_keeps_content(self):
         raw = self.root / 'raw.png'
         im = Image.new('RGB', (400, 300), 'white')

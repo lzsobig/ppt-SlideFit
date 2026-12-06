@@ -33,7 +33,7 @@ def local_entries(library, only=None):
                                  design_source=label.get('design_source', ident), purpose=label.get('purpose', ''),
                                  profiles=label.get('profiles'), tone=label.get('tone'),
                                  density=label.get('density'), clean_branding=label.get('clean_branding'),
-                                 donor_only=bool(label.get('donor_only', False)), labeled=bool(label))
+                                 archived=bool(label.get('archived')), donor_only=bool(label.get('donor_only', False)), labeled=bool(label))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             warnings.append({'template_id': ident, 'reason': str(exc)})
     return result, warnings
@@ -262,14 +262,32 @@ def _picture_box_ratios(primary):
     return ratios
 
 
+def library_health(library=None):
+    root = reg.library_root(library)
+    labels_path = root / 'template-labels.json'
+    labels = w.read_json(labels_path) if labels_path.exists() else {}
+    ids = sorted(p.name for p in (root / 'templates').glob('*') if p.is_dir() and reg.HASH.fullmatch(p.name))
+    active = [labels[i] for i in ids if labels.get(i) and not labels[i].get('archived')]
+    return dict(total=len(ids), main_templates=sum(not v.get('donor_only') for v in active),
+                donor_libraries=sum(bool(v.get('donor_only')) for v in active),
+                archived=sum(bool(labels.get(i, {}).get('archived')) for i in ids),
+                unlabeled=[i for i in ids if not labels.get(i)])
+
+
 def select_template(library=None, *, profile='general', query='', tone=None, density=None,
-                    image_ratios=(), allow_third_party_crest=False, top_k=3):
+                    image_ratios=(), allow_third_party_crest=False, top_k=3, include_unlabeled=False):
     entries, warnings = local_entries(library)
     academic_profiles = {'research', 'defense', 'paper-review'}
     tokens = [tok.strip().casefold() for tok in re.split(r'[\s,，、/]+', query or '') if tok.strip()]
     ratios = [float(r) for r in image_ratios if r and float(r) > 0]
     candidates, donors = [], []
     for ident, entry in entries.items():
+        if entry.get('archived'):
+            continue
+        if not entry.get('labeled'):
+            warnings.append(dict(template_id=ident, reason='存在未标注模板条目'))
+            if not include_unlabeled:
+                continue
         if entry.get('donor_only'):
             donors.append({
                 'template_id': ident,

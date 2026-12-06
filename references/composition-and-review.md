@@ -130,7 +130,7 @@ python scripts/page_design.py review exports/final.pptx --previews validation/fi
 `page_kind` 可填 `cover`、`section`、`content`、`closing` 或 `appendix`。正文填 `density` 为 `low`、`appropriate` 或 `overloaded`，并标明是否左右各占约半页且以两张独立图片为主。
 ## 信息密度与投影检查
 
-`audit-deck` 的 `picture_box_underfilled` / `low_canvas_occupancy` 是静态预警。`deliver` 用哈希匹配的 PowerPoint PNG 核对 `ink_ratio`、`content_bbox_ratio`、连续空白带，以及候选图框的局部像素。`whitespace_candidates` 是待看页和位置，不当作证据缺失的定论；封面、目录、章节和致谢不应用正文阈值。科研任务可加 `--strict-whitespace`，拦截错配图框及实渲空白；静态正文面积不足仍只提示。不要为了消除预警加装饰或删掉定量证据。
+`audit-deck` 的 `picture_box_underfilled` / `low_canvas_occupancy` 是静态预警。`deliver` 用哈希匹配的 PowerPoint PNG 核对 `ink_ratio`、`content_bbox_ratio`、连续空白带（含中部水平空腔 `interior_horizontal_gap`），以及候选图框的局部像素。`whitespace_candidates` 是待看页和位置，不当作证据缺失的定论；封面、目录、章节和致谢不应用正文阈值。科研任务可加 `--strict-whitespace`，拦截错配图框及实渲空白；静态正文面积不足仍只提示。**严禁靠底边新增孤立句子拉大包围盒过检**，也不要为了消除预警加装饰或删掉定量证据；每次实渲后必须目视确认无文字叠压、无中部大空腔、且版式/母版层无第三方高校校徽残留。
 
 宽屏处理上下双子图分两类：同一结论的「左图右解读」页优先用 `--restack-horizontal` 合成「顶部单图例 + 左右并排宽图」，直接填满原宽图框并保住右侧双卡片；两图各自独立对比时才用 `--split-panels` 分成左右半宽（上图下文）。两者均保留子图标签、坐标、单位和图例。不存在安全分割谷底时用窄竖框，图约占 35%–40%、解读约 60%。套用用户模板，不因检测或拆图切换成蓝白母版。
 
