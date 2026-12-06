@@ -59,7 +59,8 @@ python scripts/render_powerpoint.py sources/template.pptx -o validation/original
 
 4. 查看原稿缩略图及候选页，结合 library 的对象、文字片段、段落、图片、表格和图表结构，将材料匹配到合适模板页。材料较多或需要挑版式时，按 [内容与版式匹配](references/content-matching.md) 整理带来源的内容单元，并用 `scripts/recommend.py` 生成候选页与容量提示。如模板已按哈希入库，优先使用注册返回的 `analysis` 与 `page_catalog`，将后者传入 `--page-catalog` 参与排序，再结合预览决定。少量明确的替换不必走推荐流程。
    制作多页整稿时，按 [逐页规划与主动配图](references/page-planning.md) 先确定全稿叙事、每页结论、表达方式与图片用途。使用 `media_assets.py` 提取材料图片并看联系表和原图，按真实需要自主选原图、搜索补图或生成非事实插图；不等用户逐页指定，也不强制每页有图。用 `storyboard.py draft/check/compile` 将审核后的整页选择、标题槽和图文绑定接入现有执行器。模板旧照片、图表和表格必须显式更新或说明保留原因；未完成配图不当作完成稿。
-   已入库模板的 storyboard 自动读取原页用途。未指定底稿或有缺口时，用 [本地库检索](references/registry.md#按内容检索整页和组件) 按听众问题、证据和内容关系查找。按整份提纲检索时，先选能覆盖主线的模板家族。
+   已入库模板的 storyboard 自动读取原页用途。用户未指定底稿时，先按「用户自带模板 > 用户指定风格 > `workbench.py select-template` 自动推荐 Top 3（默认采用 #1 并说明理由，同时列出纯供体库 `donor_libraries`）」确定主模板；有缺口时再用 [本地库检索](references/registry.md#按内容检索整页和组件) 按听众问题、证据和内容关系查找。按整份提纲检索时，先选能覆盖主线的模板家族。
+   插图前可运行 `workbench.py trim-margins <figs> --out analysis/figs --auto-layout auto --target-ratio 1.7` 自动去白边并在竖图进宽框时按安全白带自动横拼/提示窄框。
    原页确需补局部组件时，先量出安全区域并列出要保护的主图、标题和页脚。按用途和真实容量选件，选中后在 storyboard 填写组件参数与材料来源。跨稿局部只调用通过兼容检查且适合当前视觉的对象。见 [组件用途与边界](references/components.md)。
 5. 编写 `analysis/fill-plan.json`，按 [填充接口](references/fill-plan.md) 设置来源哈希、页面顺序和替换内容。记录每页用途及选用理由，材料充分时直接制作，无需强制访谈或逐步确认。
    对多栏、阶段、卡片或组合页，按 [对象定位与版式关系](references/layout.md) 看原图确认区域、容器与内容对象的一一对应，保存哈希绑定的区域标注与填充后绑定。先用 `layout.py analyze --focus top` 找区域/容器，再用 `--focus all` 或 `--ids` 核对组内槽位；不能只按对象遍历顺序分配文字，无法确认的对象保留为库存。

@@ -2,10 +2,16 @@
 
 ## 选择顺序
 
-重复使用同一份模板时，先按 [注册表](registry.md) 检查完整哈希匹配的本地缓存，使用其原稿、预览和已核实组件；缓存命中不是另找风格或跨模板拼装的理由。不同模板仍按下列优先级处理。
+选型优先级固定为：**用户自带模板 > 用户指定色系/风格 > `workbench.py select-template` 自动选型**。重复使用同一份模板时，先按 [注册表](registry.md) 检查完整哈希匹配的本地缓存，使用其原稿、预览和已核实组件；缓存命中不是另找风格或跨模板拼装的理由。不同模板仍按下列优先级处理。
 
 1. 本次提供的 PPT 内找合适版式，先看缩略图，再看可编辑对象与容量。
-2. 不够用时索引用户明确指定的本地模板库：
+2. 未自带底稿时，用 `select-template` 按场景（`research`/`defense`/`paper-review`/`roadshow`/`career`/`work-report`）、无第三方校徽优先（`clean_branding`）、指定色系（`--tone`）及配图宽高比（`--images`）自动推荐 Top 3 主模板，并把标为 `donor_only` 的纯流程图/组件库单独归入 `donor_libraries` 供局部借页：
+
+```text
+python scripts/workbench.py select-template --profile research --images figs/*.png -o analysis/template-choice.json
+```
+
+3. 不够用时索引用户明确指定的本地模板库：
 
 ```text
 python scripts/workbench.py index "D:/用户指定模板库" -o analysis/template-index.json

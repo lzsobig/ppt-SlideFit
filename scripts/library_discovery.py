@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Find reviewed local pages and native components by their intended use."""
 from pathlib import Path
+import re
 
 import components as atlas
 import registry as reg
@@ -30,7 +31,9 @@ def local_entries(library, only=None):
             result[ident] = dict(loaded=loaded, primary=primary, pages=pages,
                                  name=label.get('name', original_name), family=label.get('family', ident),
                                  design_source=label.get('design_source', ident), purpose=label.get('purpose', ''),
-                                 profiles=label.get('profiles'))
+                                 profiles=label.get('profiles'), tone=label.get('tone'),
+                                 density=label.get('density'), clean_branding=label.get('clean_branding'),
+                                 donor_only=bool(label.get('donor_only', False)), labeled=bool(label))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             warnings.append({'template_id': ident, 'reason': str(exc)})
     return result, warnings
@@ -48,16 +51,24 @@ def template_profile_affinity(entry, profile):
     if isinstance(profiles, list):
         return 1 if profile in profiles else -1
     text = f"{entry.get('name', '')} {entry.get('family', '')} {entry.get('purpose', '')}".casefold()
-    if profile == 'research':
+    if profile in {'research', 'defense', 'paper-review'}:
         if any(k in text for k in ('科研', '学术', '文献', '组会', '答辩', '论文', '技术路线', '实验')):
             return 1
         if any(k in text for k in ('职规', '职业', '求职', '岗位', '成长记录', '成长叙事')):
             return -1
     elif profile == 'roadshow':
-        if any(k in text for k in ('路演', '创赛', '融资', '项目答辩', '商业')):
+        if any(k in text for k in ('路演', '创赛', '融资', '项目答辩', '商业', '大创')):
             return 1
         if any(k in text for k in ('职规', '职业', '求职', '岗位', '成长记录', '成长叙事')):
             return -1
+    elif profile == 'career':
+        if any(k in text for k in ('职规', '职业', '求职', '岗位', '成长记录', '成长叙事', '实践')):
+            return 1
+        if any(k in text for k in ('文献', '组会', '科研', '论文')):
+            return -1
+    elif profile == 'work-report':
+        if any(k in text for k in ('工作汇报', '看板', '复盘', '计划')):
+            return 1
     return 0
 
 
@@ -233,6 +244,128 @@ def component_matches(request, entries, target):
                                    **{k: record[k] for k in ('use_when', 'avoid_when') if k in record}))
     candidates.sort(key=component_priority)
     return candidates[:3], excluded
+
+
+def _picture_box_ratios(primary):
+    ratios = []
+    min_area = 12192000 * 6858000 * 0.03
+    for slide in primary.get('slides', ()):
+        for obj in slide.get('objects', ()):
+            if not (obj.get('image') or obj.get('type') == 'pic'):
+                continue
+            match = re.search(r'cx="(\d+)"[^>]*cy="(\d+)"', obj.get('geometry_xml', ''))
+            if not match:
+                continue
+            cx, cy = int(match.group(1)), int(match.group(2))
+            if cx > 0 and cy > 0 and cx * cy >= min_area:
+                ratios.append(cx / cy)
+    return ratios
+
+
+def select_template(library=None, *, profile='general', query='', tone=None, density=None,
+                    image_ratios=(), allow_third_party_crest=False, top_k=3):
+    entries, warnings = local_entries(library)
+    academic_profiles = {'research', 'defense', 'paper-review'}
+    tokens = [tok.strip().casefold() for tok in re.split(r'[\s,，、/]+', query or '') if tok.strip()]
+    ratios = [float(r) for r in image_ratios if r and float(r) > 0]
+    candidates, donors = [], []
+    for ident, entry in entries.items():
+        if entry.get('donor_only'):
+            donors.append({
+                'template_id': ident,
+                'name': entry['name'],
+                'family': entry['family'],
+                'purpose': entry['purpose'],
+                'profiles': entry.get('profiles') or [],
+                'tone': entry.get('tone'),
+                'source_pptx': str(entry['loaded']['source']),
+            })
+            continue
+        score = 0.0
+        reasons, item_warnings = [], []
+        profiles = entry.get('profiles')
+        if isinstance(profiles, list):
+            if profile in profiles:
+                score += 40 + (3 if profiles and profiles[0] == profile else 0)
+                reasons.append(f'精确匹配场景 {profile}')
+            elif profile in academic_profiles and any(p in academic_profiles for p in profiles):
+                score += 20
+                reasons.append(f'适配相近学术场景 ({", ".join(profiles)})')
+            elif profile != 'general':
+                score -= 50
+                item_warnings.append(f'模板场景为 {", ".join(profiles)}，与当前 {profile} 不符')
+        else:
+            aff = template_profile_affinity(entry, profile)
+            if aff > 0:
+                score += 20
+                reasons.append(f'关键词匹配场景 {profile}')
+            elif aff < 0:
+                score -= 40
+                item_warnings.append(f'模板用途与当前 {profile} 存在冲突')
+        if entry.get('labeled'):
+            score += 8
+        searchable = f"{entry.get('name', '')} {entry.get('family', '')} {entry.get('purpose', '')}".casefold()
+        matched_tokens = [tok for tok in tokens if tok in searchable]
+        if matched_tokens:
+            score += min(30, 15 * len(matched_tokens))
+            reasons.append(f'命中关键词: {", ".join(matched_tokens)}')
+        clean = entry.get('clean_branding')
+        if clean is True:
+            score += 15
+            reasons.append('无第三方高校校徽')
+        elif clean is False and not allow_third_party_crest:
+            score -= 18
+            item_warnings.append('包含第三方高校校徽，正式使用需清理或替换')
+        if tone:
+            if entry.get('tone') == tone:
+                score += 25
+                reasons.append(f'匹配指定色系 {tone}')
+            elif entry.get('tone'):
+                score -= 10
+        if density and entry.get('density') == density:
+            score += 12
+            reasons.append(f'匹配密度偏好 {density}')
+        if ratios:
+            box_ratios = _picture_box_ratios(entry['primary'])
+            if box_ratios:
+                avg_fit = sum(max(min(r / b, b / r) for b in box_ratios) for r in ratios) / len(ratios)
+                fit_bonus = round(avg_fit * 15, 2)
+                score += fit_bonus
+                reasons.append(f'图框宽高比契合度 +{fit_bonus}')
+        slide_count = len(entry['primary'].get('slides', ()))
+        score += round(min(slide_count / 10, 5), 2)
+        candidates.append({
+            'template_id': ident,
+            'name': entry['name'],
+            'family': entry['family'],
+            'purpose': entry['purpose'],
+            'profiles': profiles or [],
+            'tone': entry.get('tone'),
+            'density': entry.get('density'),
+            'clean_branding': clean,
+            'slides': slide_count,
+            'score': round(score, 2),
+            'reasons': reasons,
+            'warnings': item_warnings,
+            'source_pptx': str(entry['loaded']['source']),
+        })
+    candidates.sort(key=lambda row: (-row['score'], row['clean_branding'] is not True, row['template_id']))
+    donors.sort(key=lambda row: (profile not in row['profiles'], row['template_id']))
+    return {
+        'library': str(reg.library_root(library)),
+        'criteria': {
+            'profile': profile,
+            'query': query,
+            'tone': tone,
+            'density': density,
+            'image_ratios': [round(r, 4) for r in ratios],
+            'allow_third_party_crest': allow_third_party_crest,
+        },
+        'selected': candidates[0] if candidates else None,
+        'candidates': candidates[:top_k],
+        'donor_libraries': donors,
+        'warnings': warnings,
+    }
 
 
 def discover(request, library=None):

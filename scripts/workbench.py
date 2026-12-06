@@ -921,6 +921,17 @@ def main():
     a = sub.add_parser('build-research-deck', help='Build a high-density 16-page-type blue-white research PPTX')
     a.add_argument('content_json'); a.add_argument('-o', '--output', required=True)
     a.add_argument('--theme', default='blue'); a.add_argument('--base-dir')
+    a = sub.add_parser('select-template', help='Recommend top templates from the local library by profile, tone, and figure ratios')
+    a.add_argument('--profile', default='general')
+    a.add_argument('--query', default='')
+    a.add_argument('--tone')
+    a.add_argument('--density', choices=('high', 'standard'))
+    a.add_argument('--brief')
+    a.add_argument('--images', nargs='*', default=[])
+    a.add_argument('--library')
+    a.add_argument('--top-k', type=int, default=3)
+    a.add_argument('--allow-third-party-crest', action='store_true')
+    a.add_argument('-o', '--output')
     for name in ('gc', 'export', 'audit-deck'):
         a = sub.add_parser(name)
         a.add_argument('pptx')
@@ -1037,6 +1048,24 @@ def main():
     elif args.cmd == 'build-research-deck':
         from research_deck.dense_deck import build_deck
         result = build_deck(args.content_json, args.output, theme_name=args.theme, base_dir=args.base_dir)
+    elif args.cmd == 'select-template':
+        from PIL import Image
+        from library_discovery import select_template
+        profile = args.profile
+        if args.brief:
+            brief_data = read_json(args.brief)
+            if profile == 'general' and isinstance(brief_data.get('profile'), str) and brief_data['profile'].strip():
+                profile = brief_data['profile'].strip()
+        ratios = []
+        for img_path in args.images:
+            with Image.open(img_path) as im:
+                if im.height > 0:
+                    ratios.append(im.width / im.height)
+        result = select_template(args.library, profile=profile, query=args.query, tone=args.tone,
+                                 density=args.density, image_ratios=ratios,
+                                 allow_third_party_crest=args.allow_third_party_crest, top_k=args.top_k)
+        if args.output:
+            write_json(args.output, result)
     else:
         # Explicitly named library root only; index contains metadata, no mutation of templates.
         root = Path(args.directory).resolve()

@@ -210,6 +210,40 @@ def trim(path: Path, out_dir: Path, thresh: int, pad_ratio: float,
     return rec
 
 
+def prepare_figure(path, out_dir, *, target_ratio=None, layout_mode='auto', thresh=10,
+                   pad_ratio=0.012, max_w=None, quality=93, min_gap_px=18,
+                   separate_legend=False, dry=False):
+    if layout_mode not in {'auto', 'single_wide', 'two_column'}:
+        raise ValueError("layout_mode must be 'auto', 'single_wide', or 'two_column'")
+    path, out_dir = Path(path), Path(out_dir)
+    probe = trim(path, out_dir, thresh, pad_ratio, max_w, quality, True)
+    trimmed_w, trimmed_h = probe['to']
+    img_ratio = trimmed_w / trimmed_h if trimmed_h > 0 else 1.0
+    if target_ratio is not None and img_ratio < 0.85 and target_ratio > 1.25:
+        try:
+            _detect_vertical_panels(path, min_gap_px=min_gap_px)
+        except ValueError:
+            rec = trim(path, out_dir, thresh, pad_ratio, max_w, quality, dry)
+            rec.update(action='keep_vertical_use_narrow_box', img_ratio=round(img_ratio, 4),
+                       target_ratio=round(target_ratio, 4),
+                       recommendation='未找到安全水平白带，保留原竖图，请改用窄竖图框（图占 35%–40%）')
+            return rec
+        if layout_mode in {'auto', 'single_wide'}:
+            rec = restack_horizontal_panels(path, out_dir, min_gap_px=min_gap_px, dry=dry)
+            rec.update(action='restack_horizontal', img_ratio=round(img_ratio, 4),
+                       target_ratio=round(target_ratio, 4))
+            return rec
+        rec = split_vertical_panels(path, out_dir, min_gap_px=min_gap_px,
+                                    keep_shared_legend=not separate_legend, dry=dry)
+        rec.update(action='split_vertical', img_ratio=round(img_ratio, 4),
+                   target_ratio=round(target_ratio, 4))
+        return rec
+    rec = trim(path, out_dir, thresh, pad_ratio, max_w, quality, dry)
+    rec.update(action='trim_only', img_ratio=round(img_ratio, 4),
+               target_ratio=round(target_ratio, 4) if target_ratio is not None else None)
+    return rec
+
+
 def collect(targets):
     files = []
     for t in targets:
@@ -248,13 +282,20 @@ def main():
 def split_arguments(parser):
     parser.add_argument('--split-panels', action='store_true')
     parser.add_argument('--restack-horizontal', action='store_true')
+    parser.add_argument('--auto-layout', choices=('auto', 'single_wide', 'two_column'))
+    parser.add_argument('--target-ratio', type=float, default=None)
     parser.add_argument('--min-gap-px', type=int, default=18)
     parser.add_argument('--separate-legend', action='store_true')
 
 
 def process(files, args):
-    if getattr(args, 'split_panels', False) and getattr(args, 'restack_horizontal', False):
-        raise ValueError('Cannot combine --split-panels and --restack-horizontal')
+    modes = sum(bool(x) for x in (
+        getattr(args, 'split_panels', False),
+        getattr(args, 'restack_horizontal', False),
+        getattr(args, 'auto_layout', None),
+    ))
+    if modes > 1:
+        raise ValueError('Cannot combine --split-panels, --restack-horizontal, and --auto-layout')
     records = []
     for path in files:
         try:
@@ -264,6 +305,13 @@ def process(files, args):
                                                       keep_shared_legend=not args.separate_legend, dry=args.dry_run))
             elif getattr(args, 'restack_horizontal', False):
                 records.append(restack_horizontal_panels(path, out, min_gap_px=args.min_gap_px, dry=args.dry_run))
+            elif getattr(args, 'auto_layout', None):
+                records.append(prepare_figure(
+                    path, out, target_ratio=getattr(args, 'target_ratio', None),
+                    layout_mode=args.auto_layout, thresh=args.thresh, pad_ratio=args.pad,
+                    max_w=args.max_w, quality=args.quality, min_gap_px=args.min_gap_px,
+                    separate_legend=args.separate_legend, dry=args.dry_run,
+                ))
             else:
                 records.append(trim(path, out, args.thresh, args.pad, args.max_w, args.quality, args.dry_run))
         except (ValueError, OSError) as exc:
