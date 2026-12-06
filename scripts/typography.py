@@ -84,6 +84,9 @@ def style_shape(shape, rule):
                 body.remove(para)
     for para in body.findall(f'{{{w.A}}}p'):
         pp = child(para, 'pPr', first=True)
+        if rule.get('ea_line_break', True):
+            pp.set('eaLnBrk', '1')
+            pp.set('hangingPunct', '1')
         if 'align' in rule:
             pp.set('algn', rule['align'])
             pp.set('marL', '0'); pp.set('marR', '0'); pp.set('indent', '0')
@@ -224,6 +227,68 @@ def apply(source, plan_path, output):
               'visual_review': 'pending'}
     w.write_new_json(output.with_suffix('.typography.json'), result)
     return result
+
+
+def apply_subscripts(pptx_path, pairs, output_path=None):
+    """Split tokens like ('CODMn', 'CODM', 'n') or ('F3', 'F', '3') into native baseline=-25000 runs."""
+    from pptx import Presentation
+    from pptx.oxml.ns import qn
+
+    src = Path(pptx_path)
+    dst = Path(output_path) if output_path else src
+    prs = Presentation(src)
+    replaced = 0
+
+    def _fix_paragraph(para):
+        nonlocal replaced
+        for whole, base, sub in pairs:
+            for run in list(para.runs):
+                txt = run.text
+                if whole not in txt:
+                    continue
+                parts = txt.split(whole)
+                r = run._r
+                new_elems = []
+                for idx, seg in enumerate(parts):
+                    if seg:
+                        elem = copy.deepcopy(r)
+                        elem.find(qn('a:t')).text = seg
+                        new_elems.append(elem)
+                    if idx < len(parts) - 1:
+                        e_base = copy.deepcopy(r)
+                        e_base.find(qn('a:t')).text = base
+                        rpr_base = e_base.find(qn('a:rPr'))
+                        if rpr_base is not None:
+                            rpr_base.attrib.pop('baseline', None)
+                        new_elems.append(e_base)
+                        e_sub = copy.deepcopy(r)
+                        e_sub.find(qn('a:t')).text = sub
+                        rpr_sub = e_sub.find(qn('a:rPr'))
+                        if rpr_sub is None:
+                            rpr_sub = w.X.Element(qn('a:rPr'))
+                            e_sub.insert(0, rpr_sub)
+                        rpr_sub.set('baseline', '-25000')
+                        new_elems.append(e_sub)
+                parent = r.getparent()
+                pos = parent.index(r)
+                parent.remove(r)
+                for offset, elem in enumerate(new_elems):
+                    parent.insert(pos + offset, elem)
+                replaced += 1
+
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                for para in shape.text_frame.paragraphs:
+                    _fix_paragraph(para)
+            if shape.has_table:
+                for row in shape.table.rows:
+                    for cell in row.cells:
+                        for para in cell.text_frame.paragraphs:
+                            _fix_paragraph(para)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    prs.save(dst)
+    return {'source': str(src), 'output': str(dst), 'replacements': replaced}
 
 
 if __name__ == '__main__':

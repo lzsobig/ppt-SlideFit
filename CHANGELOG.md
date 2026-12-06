@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-06 — 融合科研高密度引擎、文献精读与中文避头尾修复
+
+- 融合 MIT 许可的 16 页型高密度科研引擎（`scripts/research_deck/`，剥离第三方校徽），支持 `workbench.py build-research-deck` 直出原生可编辑科研稿，并沉淀 20 页蓝白科研母版入本地库。
+- 新增 `trim_margins.py`（科研图去纯白冗余边、`trim-margins`）、`notes_docx.py`（终稿回读导出带时长 Word 讲稿、`export-notes`）与 `omml.py`（原生 OMML 公式）。
+- 在 `typography.py` 默认写入东亚避头尾属性（`eaLnBrk="1"`、`hangingPunct="1"`）消除行首标点，并新增通用原生下标拆分 `apply_subscripts`。
+- 新增 `references/research-info-style.md` 与 `references/paper-close-reading.md`。
+
 ## 2026-12-06 — 陌生模板画像和整稿一致性
 
 - 模板不入库也可体检并进入原生选页。画像包含跨页重复徽标、导航、图框和继承排版风险。

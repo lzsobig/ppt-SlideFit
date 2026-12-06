@@ -2,9 +2,12 @@
 """Reviewed template-page semantics and observation-based visual acceptance."""
 import argparse
 import math
+import re
+from collections import Counter
 from itertools import combinations
 from io import BytesIO
 from pathlib import Path
+from statistics import median
 from PIL import Image, ImageChops
 from zipfile import ZipFile
 import workbench as w
@@ -189,7 +192,85 @@ def guide_findings(slide, texts, guides):
                    'bounds_points': [bounds, box]}
 
 
-def geometry_report(render, source=None):
+def pixel_occupancy(image):
+    image = image.convert('RGB')
+    image.thumbnail((640, 360), Image.Resampling.LANCZOS)
+    width, height = image.size
+    pixels = image.get_flattened_data() if hasattr(image, 'get_flattened_data') else list(image.getdata())
+    edge = [pixels[y*width+x] for y in range(0, height, 3) for x in (0, width-1)]
+    edge += [pixels[y*width+x] for x in range(0, width, 3) for y in (0, height-1)]
+    estimate = tuple(median(pixel[channel] for pixel in edge) for channel in range(3))
+    modal = Counter(edge).most_common(1)[0][0]
+    background = modal if max(abs(a-b) for a, b in zip(estimate, modal)) > 28 else estimate
+    distances = [max(abs(a-b) for a, b in zip(pixel, background)) for pixel in pixels]
+    flags = [value > 27 for value in distances]
+    rows = [sum(flags[y*width:(y+1)*width]) for y in range(height)]
+    cols = [sum(flags[x::width]) for x in range(width)]
+    ys = [y for y, count in enumerate(rows) if count >= max(2, width*.012)]
+    xs = [x for x, count in enumerate(cols) if count >= max(2, height*.012)]
+    left, right, top, bottom = ((xs[0]/width, 1-(xs[-1]+1)/width, ys[0]/height, 1-(ys[-1]+1)/height)
+                                if xs and ys else (.5, .5, .5, .5))
+    directions = []
+    if min(left, right) > .20:
+        directions.append('left_right_empty')
+    elif max(left, right) > .30:
+        directions.append('left_empty' if left > right else 'right_empty')
+    if bottom > .30:
+        directions.append('bottom_empty')
+    if top > .30:
+        directions.append('top_empty')
+    return {'ink_ratio': round(sum(flags)/(width*height), 4),
+            'content_bbox_ratio': round((1-left-right)*(1-top-bottom), 4),
+            'max_empty_band_ratio': round(max(left, right, top, bottom), 4),
+            'empty_bands': dict(zip(('left', 'right', 'top', 'bottom'), (round(value, 4) for value in (left, right, top, bottom)))),
+            'empty_directions': directions, 'background_rgb': [round(channel) for channel in background]}
+
+
+def visual_occupancy_report(previews_dir, slide_roles=None, *, slides=None, sidebar_edges=None, picture_frames=(), canvas=None):
+    metrics, candidates, frame_metrics = [], [], []
+    frames = {}
+    for item in picture_frames:
+        frames.setdefault(item['slide'], []).append(item)
+    for path in sorted(Path(previews_dir).glob('slide-*.png')):
+        match = re.fullmatch(r'slide-(\d+)\.png', path.name)
+        if match is None:
+            continue
+        number = int(match[1])
+        role = (slide_roles or {}).get(number, (slide_roles or {}).get(str(number), 'content'))
+        if (slides is not None and number not in slides or
+                role in {'cover', 'agenda', 'toc', 'section', 'transition', 'chapter', 'ending', 'closing', 'blank'}):
+            continue
+        with Image.open(path) as image:
+            width, height = image.size
+            edge = (sidebar_edges or {}).get(number, .035)
+            bounds = (round(width*edge), round(height*.115), round(width*.97), round(height*.95))
+            page = {'slide': number, 'body_box_px': bounds, **pixel_occupancy(image.crop(bounds))}
+            metrics.append(page)
+            if page['content_bbox_ratio'] < .55 or page['empty_directions']:
+                candidates.append({**page, 'kind': 'visual_whitespace', 'scope': 'body', 'severity': 'warning'})
+            if canvas is None:
+                continue
+            for item in frames.get(number, []):
+                frame, picture = item['frame_box_points'], item['picture_box_points']
+                left = frame['x'] + frame['cx']*.035
+                right = frame['x'] + frame['cx']*.965
+                top, bottom = frame['y'] + frame['cy']*.025, frame['y'] + frame['cy']*.975
+                if item['frame_shape_id'] != item['shape_id']:
+                    top, bottom = max(top, picture['y']), min(bottom, picture['y']+picture['cy'])
+                box = (max(0, round(left*width/canvas['cx'])), max(0, round(top*height/canvas['cy'])),
+                       min(width, round(right*width/canvas['cx'])), min(height, round(bottom*height/canvas['cy'])))
+                if box[2]-box[0] < 10 or box[3]-box[1] < 10:
+                    continue
+                region = pixel_occupancy(image.crop(box))
+                evidence = {'slide': number, 'scope': 'picture_frame', 'shape_id': item['shape_id'],
+                            'frame_shape_id': item['frame_shape_id'], 'frame_box_px': box, **region}
+                frame_metrics.append(evidence)
+                if item['underfilled'] and (region['empty_directions'] or region['content_bbox_ratio'] < .55):
+                    candidates.append({**evidence, 'kind': 'visual_whitespace', 'severity': 'warning'})
+    return {'pages': metrics, 'whitespace_candidates': candidates, 'picture_frames': frame_metrics}
+
+
+def geometry_report(render, source=None, *, previews=None, slide_roles=None):
     by_slide, unverified = {}, []
     for obj in render.get('object_metrics', []):
         if obj.get('coordinate_space') == 'slide_points':
@@ -234,10 +315,29 @@ def geometry_report(render, source=None):
             if area >= .08 * min(first_area, second_area):
                 candidates.append({'slide': number, 'kind': kind, 'shape_ids': [a['shape_id'], b['shape_id']],
                                    'bounds_points': [first, second], 'intersection_points': [round(width, 2), round(height, 2)]})
+    static = {'findings': [], 'body_occupancy': [], 'slide_roles': slide_roles or {}}
+    pixels = {'pages': [], 'whitespace_candidates': [], 'picture_frames': []}
+    target = render.get('rendered_slides', list(range(1, render['slides'] + 1)))
+    canvas = None
+    sidebars = {}
+    if source is not None and previews is not None:
+        from deck_audit import points, scan
+        package, refs = w.entries(source), w.refs(source)
+        static = scan(package, refs, deep=True, slide_roles=slide_roles, occupancy_only=True, selected=set(target))
+        canvas = points({'cx': render['canvas_emu']['width'], 'cy': render['canvas_emu']['height']})
+        sidebars = {row['slide']: min(.26, row['sidebar_right']+.018) for row in static['body_occupancy'] if row['sidebar_right']}
+    static_findings = [item for item in static['findings'] if item['kind'] in {'picture_box_underfilled', 'low_canvas_occupancy'}]
+    if previews is not None:
+        pixels = visual_occupancy_report(previews, static['slide_roles'], slides=set(target), sidebar_edges=sidebars,
+                                         picture_frames=static.get('picture_frames', ()),
+                                         canvas=canvas)
     return {'source_sha256': render['source_sha256'], 'slides': render['slides'],
             'rendered_slides': render.get('rendered_slides', list(range(1, render['slides'] + 1))),
             'overlap_candidates': candidates, 'guide_clearance_issues': guide_issues,
             'small_text_candidates': small_text,
+            'occupancy_findings': static_findings, 'body_occupancy': static['body_occupancy'],
+            'visual_occupancy': pixels['pages'], 'visual_picture_frames': pixels['picture_frames'],
+            'whitespace_candidates': pixels['whitespace_candidates'],
             'unverified_text_coordinates': unverified,
             'powerpoint_flags': [i for i in render.get('issues', []) if i['kind'] == 'possible_text_overflow'],
             'visual_review_required': True}
@@ -385,6 +485,9 @@ def concentrated_rhythm(pages):
 
 
 REVISION_ACTIONS = {
+    'picture_box_underfilled': '保持原图不裁证据：上下双子图拆成左右各半宽，或换匹配图形比例的原生图框。',
+    'low_canvas_occupancy': '检查正文真实留白；优先把同一结论的证据、定量解释和边界放在一起，不填装饰。',
+    'visual_whitespace': '核查标出的实渲空白位置，匹配图框比例或重排双图和定量解释；保留必要的留白。',
     'low_content_density': '信息充分性不足：能进一页就进一页。与同论点前后页试合并，或换高承载复合原页补足定量对照、口径与结论。',
     'low_density_two_half_images': '禁止纯双大图水页：能进一页就进一页，同屏补足量化指标、差异解读与边界；仍需双图时共用图例并放大证据。',
     'overloaded_content': '信息必要性不足：保留主结论、核心差值与主证据，删掉重复复述与套话或将次要推导转附录，不靠缩字硬塞。',
@@ -399,7 +502,8 @@ REVISION_ACTIONS = {
 
 
 def revision_actions(issues, geometry):
-    findings = [*issues, *geometry['overlap_candidates'], *geometry['powerpoint_flags'], *geometry.get('small_text_candidates', [])]
+    findings = [*issues, *geometry['overlap_candidates'], *geometry['powerpoint_flags'], *geometry.get('small_text_candidates', []),
+                *geometry.get('occupancy_findings', []), *geometry.get('whitespace_candidates', [])]
     result = []
     for issue in findings:
         action = REVISION_ACTIONS.get(issue['kind'])
@@ -434,12 +538,17 @@ def review(source, previews, storyboard, observations):
             raise ValueError('Review requires all explicit boolean checks')
         issues.extend({'slide': page['slide'], 'kind': k, 'note': page['note']} for k, v in checks.items() if not v)
     issues.extend(rhythm_issues(pages))
-    geometry = geometry_report(render, source)
+    geometry = geometry_report(render, source, previews=previews, slide_roles=declared_roles(board['pages']))
     issues.extend(geometry['guide_clearance_issues'])
     return {**expected, 'passed': not issues, 'pages': count, 'issues': issues,
             'geometry': geometry, 'revision_actions': revision_actions(issues, geometry),
             'review_basis': 'model_or_human_observations_of_bound_renders',
-            'limits': 'Script checks evidence coverage and report integrity; it does not visually judge pixels or test animation playback.'}
+            'limits': 'Pixel heuristics identify empty regions, not scientific completeness or animation playback.'}
+
+
+def declared_roles(pages):
+    return {index: page.get('page_role') or page.get('role') or page.get('layout_role')
+            for index, page in enumerate(pages, 1) if isinstance(page, dict)}
 
 
 def verify_revision(baseline, candidate, before_dir, after_dir, *, changed_slides=(),
@@ -608,7 +717,7 @@ if __name__ == '__main__':
         r = catalog(args.analysis, args.previews, args.labels, args.output)
         print('Page catalog created; unlabelled pages remain inventory')
     elif args.command == 'geometry':
-        report = geometry_report(render_for(args.source, args.previews, required_pages=set()), args.source)
+        report = geometry_report(render_for(args.source, args.previews, required_pages=set()), args.source, previews=args.previews)
         w.write_json(args.output, report)
         print('Overlap candidates:', len(report['overlap_candidates']))
         print('Template guide clearance issues:', len(report['guide_clearance_issues']))

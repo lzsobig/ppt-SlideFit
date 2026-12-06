@@ -130,6 +130,10 @@ python scripts/page_design.py review exports/final.pptx --previews validation/fi
 `page_kind` 可填 `cover`、`section`、`content`、`closing` 或 `appendix`。正文填 `density` 为 `low`、`appropriate` 或 `overloaded`，并标明是否左右各占约半页且以两张独立图片为主。
 ## 信息密度与投影检查
 
+`audit-deck` 的 `picture_box_underfilled` / `low_canvas_occupancy` 是静态预警。`deliver` 用哈希匹配的 PowerPoint PNG 核对 `ink_ratio`、`content_bbox_ratio`、连续空白带，以及候选图框的局部像素。`whitespace_candidates` 是待看页和位置，不当作证据缺失的定论；封面、目录、章节和致谢不应用正文阈值。科研任务可加 `--strict-whitespace`，拦截错配图框及实渲空白；静态正文面积不足仍只提示。不要为了消除预警加装饰或删掉定量证据。
+
+宽屏处理上下双子图分两类：同一结论的「左图右解读」页优先用 `--restack-horizontal` 合成「顶部单图例 + 左右并排宽图」，直接填满原宽图框并保住右侧双卡片；两图各自独立对比时才用 `--split-panels` 分成左右半宽（上图下文）。两者均保留子图标签、坐标、单位和图例。不存在安全分割谷底时用窄竖框，图约占 35%–40%、解读约 60%。套用用户模板，不因检测或拆图切换成蓝白母版。
+
 先在缩略图看全稿节奏，再在实际放映画面逐页看字和证据。一页承担一个主判断，可以同时呈现必要的过程、数字、原图、比较和解释。相邻页问的是同一问题时先试合。合并后主图的坐标、图例和标注仍需可读。
 
 - 用实际使用的论据写 `content_units`，用 `contribution` 写这一页让听众多知道了什么。一张图里的尺度、对照和关键解释足以承担内容时可以保留整页。只写图名或同义复述要合并或补证据读法。

@@ -7,7 +7,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 import workbench as w
 from layout import package_scene
@@ -87,7 +87,22 @@ def add(findings, kind, slide=None, shape_id=None, **details):
                      **({'shape_id': shape_id} if shape_id is not None else {}), **details})
 
 
-def inspect_image(data, fill, links, box, page, ident, findings, dimensions):
+def bitmap_extent(bitmap):
+    if 'A' in bitmap.getbands() or 'transparency' in bitmap.info:
+        return bitmap.convert('RGBA').getchannel('A').point(lambda value: 255 if value > 20 else 0).getbbox()
+    image = bitmap.convert('RGB')
+    corners = [image.getpixel((x, y)) for x in (0, image.width-1) for y in (0, image.height-1)]
+    if len(set(corners)) == 1:
+        bounds = ImageChops.difference(image, Image.new('RGB', image.size, corners[0])).getbbox()
+        if bounds:
+            left, top, right, bottom = bounds
+            bands = ((left, image.width-right, image.width), (top, image.height-bottom, image.height))
+            if any(min(start, end) >= size*.16 and abs(start-end) <= size*.04 for start, end, size in bands):
+                return bounds
+    return (0, 0, *image.size)
+
+
+def inspect_image(data, fill, links, box, page, ident, findings, dimensions, *, canvas=None, container=None, frames=None):
     blip = fill.find(f'{{{w.A}}}blip')
     if blip is None or fill.find(f'{{{w.A}}}tile') is not None:
         return
@@ -97,7 +112,9 @@ def inspect_image(data, fill, links, box, page, ident, findings, dimensions):
     if asset not in dimensions:
         try:
             with Image.open(io.BytesIO(data[asset])) as bitmap:
-                dimensions[asset] = bitmap.size if bitmap.format in {'PNG', 'JPEG', 'BMP', 'TIFF', 'GIF', 'WEBP'} else None
+                dimensions[asset] = None
+                if bitmap.format in {'PNG', 'JPEG', 'BMP', 'TIFF', 'GIF', 'WEBP'}:
+                    dimensions[asset] = (bitmap.size, bitmap_extent(bitmap))
         except (OSError, ValueError, Image.DecompressionBombError):
             dimensions[asset] = None
     if dimensions[asset] is None:
@@ -108,28 +125,138 @@ def inspect_image(data, fill, links, box, page, ident, findings, dimensions):
         return
     if min(crop) <= 0:
         return
-    pixels = [n * fraction for n, fraction in zip(dimensions[asset], crop)]
+    size, extent = dimensions[asset]
+    pixels = [n * fraction for n, fraction in zip(size, crop)]
     dpi = min(pixels[0] * 72 / box['cx'], pixels[1] * 72 / box['cy'])
     if min(box['cx'], box['cy']) >= 108 and dpi < 120:
         add(findings, 'low_resolution_image', page, ident, effective_dpi=round(dpi, 1))
     stretch = fill.find(f'{{{w.A}}}stretch/{{{w.A}}}fillRect')
-    if crop == (1.0, 1.0) and (stretch is None or not any(v not in {'0', '0%'} for v in stretch.attrib.values())):
+    source_crop = fill.find(f'{{{w.A}}}srcRect')
+    try:
+        uncropped = not any(float(value.rstrip('%')) for element in (source_crop, stretch) if element is not None
+                            for key, value in element.attrib.items() if key in {'l', 'r', 't', 'b'})
+    except ValueError:
+        return box
+    if uncropped:
         distortion = abs((pixels[0] / pixels[1]) / (box['cx'] / box['cy']) - 1)
         if distortion > 0.08:
             add(findings, 'aspect_ratio_distortion', page, ident, relative_error=round(distortion, 3))
+    frame = container[1] if container else box
+    effective = box
+    if extent is not None:
+        left, top, right, bottom = extent
+        effective = {'x': box['x'] + box['cx'] * left / size[0], 'y': box['y'] + box['cy'] * top / size[1],
+                     'cx': box['cx'] * (right-left) / size[0], 'cy': box['cy'] * (bottom-top) / size[1]}
+    if (not uncropped or canvas is None or extent is None
+            or area(frame) < area(canvas) * .03 or area(frame) >= area(canvas) * .86):
+        return effective
+    picture_ratio = (extent[2]-extent[0]) / (extent[3]-extent[1])
+    frame_ratio = frame['cx'] / frame['cy']
+    mismatch = max(picture_ratio / frame_ratio, frame_ratio / picture_ratio)
+    fit = min(1 / mismatch, area(effective) / area(frame))
+    details = dict(img_ratio=round(picture_ratio, 4), box_ratio=round(frame_ratio, 4),
+                   mismatch=round(mismatch, 4), fill_ratio=round(fit, 4),
+                   orientation_conflict=(picture_ratio < 1 < frame_ratio or frame_ratio < 1 < picture_ratio),
+                   frame_shape_id=container[0] if container else ident, frame_box_points=frame, picture_box_points=effective)
+    underfilled = mismatch >= 1.6 or (container is None and fit <= .62)
+    if frames is not None:
+        frames.append(dict(slide=page, shape_id=ident, underfilled=underfilled, **details))
+    if underfilled:
+        add(findings, 'picture_box_underfilled', page, ident, **details)
+    return effective
 
 
-def scan(data, refs, *, deep=False, target_minutes=None):
+def area(box):
+    return box['cx'] * box['cy']
+
+
+def contains(outer, inner, tolerance=2):
+    return all(outer[axis] <= inner[axis] + tolerance and
+               outer[axis]+outer[extent] >= inner[axis]+inner[extent]-tolerance
+               for axis, extent in (('x', 'cx'), ('y', 'cy')))
+
+
+def picture_container(obj, box, objects, nodes, canvas):
+    options = []
+    for candidate, frame in objects:
+        node = nodes[candidate['shape_id']]
+        if (candidate['type'] != 'sp' or candidate['text'].strip() or candidate['image']
+                or candidate['parent_id'] != obj['parent_id'] or candidate['z_order'] >= obj['z_order']
+                or not (.25 <= area(frame) / area(canvas) <= .65) or frame['y'] < canvas['cy'] * .11
+                or not contains(frame, box) or not node.xpath('./p:spPr/a:prstGeom[@prst="rect" or @prst="roundRect"]', namespaces=w.NS)
+                or not node.xpath('./p:spPr/a:solidFill | ./p:spPr/a:ln[not(a:noFill)]', namespaces=w.NS)):
+            continue
+        if sum(peer['image'] and contains(frame, bounds) and area(bounds) >= area(canvas) * .025
+               for peer, bounds in objects) != 1:
+            continue
+        if any(peer['text'].strip() and contains(frame, bounds) and bounds['y'] < box['y'] + box['cy'] * .7
+               and bounds['y'] + bounds['cy'] > box['y'] + box['cy'] * .3 for peer, bounds in objects):
+            continue
+        options.append((candidate['shape_id'], frame))
+    return min(options, key=lambda item: area(item[1]), default=None)
+
+
+def union_ratio(boxes, region):
+    clipped = [(max(box['x'], region['x']), max(box['y'], region['y']),
+                min(box['x']+box['cx'], region['x']+region['cx']), min(box['y']+box['cy'], region['y']+region['cy']))
+               for box in boxes]
+    clipped = [bounds for bounds in clipped if bounds[0] < bounds[2] and bounds[1] < bounds[3]]
+    edges = sorted({edge for left, _, right, _ in clipped for edge in (left, right)})
+    total = 0
+    for left, right in zip(edges, edges[1:]):
+        end = 0
+        for top, bottom in sorted((top, bottom) for start, top, stop, bottom in clipped if start < right and stop > left):
+            total += (right-left) * max(0, bottom-max(end, top))
+            end = max(end, bottom)
+    return total / area(region)
+
+
+def page_role(page, objects, slide_roles, nodes):
+    explicit = (slide_roles or {}).get(page, (slide_roles or {}).get(str(page)))
+    if explicit:
+        if explicit in {'agenda', 'toc', 'transition', 'chapter', 'section'}:
+            return 'section'
+        if explicit in {'cover', 'ending', 'closing', 'blank'}:
+            return explicit
+    texts = [obj['text'].strip() for obj, _ in objects if obj['text'].strip()]
+    names = {name for obj, _ in objects for name in nodes[obj['shape_id']].xpath('./*/p:cNvPr/@name', namespaces=w.NS)}
+    if '封面题目' in names:
+        return 'cover'
+    if '结束主句' in names:
+        return 'closing'
+    if texts and any(re.fullmatch(r'目录|议程|致谢|谢谢[！!。]?|感谢聆听|contents|agenda|thank you|questions\??', text, re.I)
+                     for text in texts[:5]):
+        return 'section'
+    if page == 1 and texts and not any(obj['image'] and box['cy'] > 145 and box['cx'] > 165 for obj, box in objects):
+        if any(re.search(r'汇报人|答辩人|指导教师|presented by', text, re.I) for text in texts):
+            return 'cover'
+        if any(box['cx'] >= 390 and 150 <= box['y'] <= 310 for obj, box in objects if obj['text'].strip()):
+            return 'cover'
+    return 'content'
+
+
+def scan(data, refs, *, deep=False, target_minutes=None, slide_roles=None, occupancy_only=False, selected=None):
     native = package_scene(data, refs)
     canvas = points(native['canvas_emu'])
     findings, headings, font_sizes, colors, card_pages, dimensions = [], [], Counter(), Counter(), [], {}
-    notes = 0
+    notes, occupancy, roles, picture_frames = 0, [], {}, []
     for slide in native['slides']:
         page, part = slide['slide'], slide['part']
+        if selected is not None and page not in selected:
+            continue
         root = w.xml(data[part])
         nodes = w.objects(root)
         objects = [(obj, points(obj['box_emu'])) for obj in slide['objects']
-                   if obj['box_emu'] and not obj['limits'] and obj['type'] != 'grpSp']
+                   if obj['box_emu'] and not obj['limits'] and obj['type'] != 'grpSp'
+                   and not nodes[obj['shape_id']].xpath('ancestor-or-self::*[*/p:cNvPr[@hidden="1" or @hidden="true"]]', namespaces=w.NS)]
+        roles[page] = page_role(page, objects, slide_roles, nodes)
+        body_boxes = []
+        sidebar_right = 0
+        if deep and roles[page] == 'content':
+            from template_portrait import navigation_candidates
+
+            sidebar = navigation_candidates([obj for obj, _ in objects], nodes, native['canvas_emu']).get('sidebar', ())
+            sidebar_right = max((row['box']['x']+row['box']['cx'] for row in sidebar), default=0)
         heading_candidates, cards, figures = [], [], []
         body_characters = 0
         links = {rel.get('Id'): w.resolve(part, rel.get('Target', '')) for rel in w.xml(data[w.rels_name(part)])
@@ -139,7 +266,7 @@ def scan(data, refs, *, deep=False, target_minutes=None):
             ident, text = obj['shape_id'], obj['text']
             node = nodes[ident]
             body = node.find(f'{{{w.P}}}txBody')
-            if text.strip() and body is not None:
+            if text.strip() and body is not None and not occupancy_only:
                 if box['y'] > canvas['cy'] * 0.20:
                     body_characters += len(re.sub(r'\s+', '', text))
                 estimate = text_estimate(node, box)
@@ -180,14 +307,31 @@ def scan(data, refs, *, deep=False, target_minutes=None):
             if deep:
                 fill = w.blip_fill_node(node)
                 if fill is not None:
-                    inspect_image(data, fill, links, box, page, ident, findings, dimensions)
+                    frame = picture_container(obj, box, objects, nodes, canvas) if roles[page] == 'content' else None
+                    actual = inspect_image(data, fill, links, box, page, ident, findings, dimensions,
+                                           canvas=canvas if roles[page] == 'content' else None, container=frame, frames=picture_frames)
+                    if roles[page] == 'content' and .03 <= area(box) / area(canvas) < .86:
+                        body_boxes.append(actual or box)
                     if not obj['parent_id'] and box['cx'] >= canvas['cx'] * .24 and box['cy'] >= canvas['cy'] * .20:
                         figures.append((ident, box))
+                elif roles[page] == 'content' and (text.strip() or obj['type'] == 'graphicFrame'):
+                    body_boxes.append(box)
+                if occupancy_only:
+                    continue
                 preset = node.find(f'{{{w.P}}}spPr/{{{w.A}}}prstGeom')
                 if (preset is not None and preset.get('prst') == 'roundRect' and obj['parent_id'] is None
                         and box['cx'] > 45 and box['cy'] > 35 and box['cx'] * box['cy'] < canvas['cx'] * canvas['cy'] * 0.30):
                     cards.append(tuple(box[key] for key in ('x', 'y', 'cx', 'cy')))
         if deep:
+            if roles[page] == 'content':
+                left = max(.045, sidebar_right + .015)
+                body_region = dict(x=canvas['cx']*left, y=canvas['cy']*.20, cx=canvas['cx']*(.955-left), cy=canvas['cy']*.70)
+                ratio = union_ratio(body_boxes, body_region)
+                occupancy.append({'slide': page, 'canvas_occupancy': round(ratio, 4), 'sidebar_right': sidebar_right})
+                if ratio < .38:
+                    add(findings, 'low_canvas_occupancy', page, canvas_occupancy=round(ratio, 4))
+            if occupancy_only:
+                continue
             if heading_candidates:
                 _, _, ident, box = max(heading_candidates, key=lambda t: (t[0], t[1], -t[3]['y']))
                 headings.append((page, ident, box))
@@ -227,6 +371,7 @@ def scan(data, refs, *, deep=False, target_minutes=None):
     if target_minutes is not None and notes / 320 > target_minutes * 1.15:
         add(findings, 'speaker_notes_pacing', estimated_minutes=round(notes / 320, 2), target_minutes=target_minutes)
     return {'findings': findings, 'font_sizes_pt': dict(sorted(font_sizes.items())), 'hardcoded_colors': dict(colors),
+            'body_occupancy': occupancy, 'slide_roles': roles, 'picture_frames': picture_frames,
             'speaker_notes': None if target_minutes is None else {'characters': notes, 'estimated_minutes': round(notes / 320, 2)}}
 
 

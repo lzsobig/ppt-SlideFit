@@ -899,6 +899,7 @@ def main():
     a.add_argument('pptx'); a.add_argument('--template', required=True); a.add_argument('--plan', required=True)
     a.add_argument('--previews'); a.add_argument('--observations'); a.add_argument('--slides')
     a.add_argument('--check-only', action='store_true'); a.add_argument('--stale-term', action='append', default=[])
+    a.add_argument('--strict-whitespace', action='store_true')
     a.add_argument('--brief'); a.add_argument('--evidence'); a.add_argument('--design')
     a.add_argument('--research-observations'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('validate'); a.add_argument('pptx'); a.add_argument('-o', '--output')
@@ -906,6 +907,20 @@ def main():
     a.add_argument('pptx'); a.add_argument('--plan', required=True); a.add_argument('--template', required=True)
     a.add_argument('--stale-term', action='append', default=[]); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('index'); a.add_argument('directory'); a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('trim-margins', help='Trim white margins around figures without cropping labels')
+    a.add_argument('targets', nargs='+'); a.add_argument('--out', required=True)
+    a.add_argument('--thresh', type=int, default=10); a.add_argument('--pad', type=float, default=0.012)
+    a.add_argument('--max-w', type=int, default=None); a.add_argument('--quality', type=int, default=93)
+    a.add_argument('--dry-run', action='store_true')
+    from trim_margins import split_arguments
+
+    split_arguments(a)
+    a = sub.add_parser('export-notes', help='Export speaker notes with timing to a Word rehearsal script')
+    a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
+    a.add_argument('--rate', type=int, default=240)
+    a = sub.add_parser('build-research-deck', help='Build a high-density 16-page-type blue-white research PPTX')
+    a.add_argument('content_json'); a.add_argument('-o', '--output', required=True)
+    a.add_argument('--theme', default='blue'); a.add_argument('--base-dir')
     for name in ('gc', 'export', 'audit-deck'):
         a = sub.add_parser(name)
         a.add_argument('pptx')
@@ -968,7 +983,8 @@ def main():
         result = assess(args.pptx, args.template, args.plan, args.output, previews=args.previews,
                         observations=args.observations, slides=args.slides, stale_terms=args.stale_term,
                         check_only=args.check_only, brief=args.brief, evidence=args.evidence,
-                        design_brief=args.design, research_observations=args.research_observations)
+                        design_brief=args.design, research_observations=args.research_observations,
+                        strict_whitespace=args.strict_whitespace)
         print(json.dumps({'report': str(Path(args.output).resolve() / 'delivery.json'),
                           'passed': result['passed'], 'stages': result['stages']}, ensure_ascii=False, indent=2))
         return 0 if result['passed'] else 1
@@ -1007,6 +1023,20 @@ def main():
         result = readback(args.pptx, read_json(args.plan), args.template, args.stale_term,
                           plan_dir=Path(args.plan).resolve().parent)
         write_new_json(Path(args.output), result)
+    elif args.cmd == 'trim-margins':
+        import trim_margins
+        files = trim_margins.collect(args.targets)
+        if not files:
+            raise ValueError('No image files found for trim-margins')
+        items = trim_margins.process(files, args)
+        result = {'count': len(items), 'dry_run': args.dry_run, 'items': items,
+                  'passed': not any('error' in item for item in items)}
+    elif args.cmd == 'export-notes':
+        from notes_docx import export_notes
+        result = export_notes(args.pptx, args.output, rate=args.rate)
+    elif args.cmd == 'build-research-deck':
+        from research_deck.dense_deck import build_deck
+        result = build_deck(args.content_json, args.output, theme_name=args.theme, base_dir=args.base_dir)
     else:
         # Explicitly named library root only; index contains metadata, no mutation of templates.
         root = Path(args.directory).resolve()

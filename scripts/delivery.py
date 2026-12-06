@@ -169,7 +169,8 @@ def verify_figure_inputs(source, observations, manifest, plan, plan_dir):
 
 
 def assess(source, template, plan_path, output_dir, *, previews=None, observations=None, slides=None,
-           stale_terms=(), check_only=False, brief=None, evidence=None, design_brief=None, research_observations=None):
+           stale_terms=(), check_only=False, brief=None, evidence=None, design_brief=None, research_observations=None,
+           strict_whitespace=False):
     source, template, plan_path, output = (Path(path).resolve() for path in (source, template, plan_path, output_dir))
     protected = {Path(path).resolve() for path in (
         source, template, plan_path, observations, brief, evidence, design_brief, research_observations) if path}
@@ -265,7 +266,14 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
                 errors.append({'stage': 'render', 'detail': str(exc)})
             else:
                 states['render'] = 'pass'
-                geometry = design.geometry_report(rendered, source)
+                geometry = design.geometry_report(rendered, source, previews=path,
+                                                 slide_roles=design.declared_roles(board.get('pages') or plan.get('slides', ())))
+                if strict_whitespace:
+                    blocked = [item for item in geometry['occupancy_findings']
+                               if item['slide'] in selection and item['kind'] == 'picture_box_underfilled']
+                    blocked += [item for item in geometry['whitespace_candidates'] if item['slide'] in selection]
+                    states['visual_occupancy'] = 'fail' if blocked else 'pass'
+                    errors.extend(blocked)
                 expected = {**hashes, 'render_report_sha256': w.sha(report_path)}
                 if board_path:
                     expected['storyboard_sha256'] = w.sha(board_path)
@@ -277,7 +285,9 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
                             'geometry_findings': [issue for field in ('overlap_candidates', 'guide_clearance_issues',
                                                                        'powerpoint_flags', 'unverified_text_coordinates',
                                                                        'small_text_candidates')
-                                                  for issue in geometry[field] if issue['slide'] == i]}
+                                                  for issue in geometry[field] if issue['slide'] == i],
+                            'occupancy_warnings': [issue for field in ('occupancy_findings', 'whitespace_candidates')
+                                                   for issue in geometry[field] if issue['slide'] == i]}
                     tasks.append(task)
                 w.write_json(output / 'visual-review-tasks.json', {**expected, 'pages': tasks,
                              'required_checks': list(design.REVIEW_CHECKS),
@@ -321,11 +331,15 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
     for name, file in [('source', source), ('template', template), ('plan', plan_path)]:
         if w.sha(file) != hashes[name + '_sha256']:
             raise ValueError('Delivery input changed during assessment')
+    if strict_whitespace and geometry is None:
+        states['visual_occupancy'] = 'pending'
     result = {**hashes, 'source': str(source), 'schema': 'ppt-slidefit-delivery.v1',
               'passed': all(value == 'pass' for value in states.values()), 'stages': states,
               'scope': 'full' if full else 'planned_edits', 'reviewed_scope_slides': selection,
               'package': package, 'readback': readback, 'object_audit': (readback or {}).get('object_audit', []),
               'warnings': (readback or {}).get('warnings', []),
+              'occupancy_findings': (geometry or {}).get('occupancy_findings', []),
+              'whitespace_candidates': (geometry or {}).get('whitespace_candidates', []),
               'academic_findings': academic_rows,
               'fidelity_basis': ('exact_native_replay' if reflow else 'native_import_audit' if imported else 'native_fill_audit'),
               'fidelity_receipt': str(receipt_path) if fidelity and receipt_path is not None else None,
