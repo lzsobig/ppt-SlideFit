@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import compatible template objects through pptx-automizer without rebuilding the target."""
+"""Import native components without rebuilding the destination presentation."""
 from __future__ import annotations
 
 import argparse
@@ -14,9 +14,10 @@ import tempfile
 from pathlib import Path
 
 from lxml import etree as X
-from component_style import FILL_RGB, RGB, compatibility, explicit_style
+from component_style import FILL_RGB, LINE_RGB, RGB, compatibility, explicit_style
+from native_table import FILL_TAGS, edit_table, freeze_style_id, require_explicit_cells, set_text_color, table_element
 from workbench import (A, CT, NS, P, R, REL, dump_xml, entries, fingerprint, objects,
-                       read_json, refs, rels_name, replace_text, resolve,
+                       finite_number, refs, rels_name, removal_ids, replace_text, resolve,
                        save_package, sha, target_object, translate_object, validate, write_json, xml)
 
 BACKEND = Path(__file__).resolve().parents[1] / 'backends/automizer'
@@ -84,6 +85,12 @@ def materialize_styles(package, part, node, options):
             break
     if colors is None or fonts is None or mapping is None:
         raise ValueError('Missing donor theme color/font scheme or color map')
+    for owner in (part, layout, master):
+        if rels_name(owner) in package and any(
+                rel.get('Type', '').endswith('/themeOverride') for rel in xml(package[rels_name(owner)])):
+            raise ValueError('Theme overrides require whole-page reuse')
+    for shape in node.xpath('descendant-or-self::p:sp[p:style]', namespaces=NS):
+        materialize_shape_style(shape, theme)
     for clr in node.xpath('.//a:schemeClr', namespaces=NS):
         key = clr.get('val')
         entry = colors.find(f'{{{A}}}{mapping.get(key, key)}')
@@ -96,7 +103,7 @@ def materialize_styles(package, part, node, options):
         # DrawingML uses the same ordered tint/shade/lum/alpha children on RGB colors.
         clr.tag = f'{{{A}}}srgbClr'
         clr.set('val', value.upper())
-    for channel in ('latin', 'ea'):
+    for channel in ('latin', 'ea', 'cs'):
         override = options.get(channel + '_font')
         if override is not None and (not isinstance(override, str) or not override.strip() or override.startswith('+')):
             raise ValueError(f'Invalid explicit {channel} font')
@@ -106,16 +113,17 @@ def materialize_styles(package, part, node, options):
                 continue
             if font is None:
                 font = X.Element(f'{{{A}}}{channel}')
-                successors = ('ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst') if channel == 'latin' else ('cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst')
+                successors = {'latin': ('ea', 'cs'), 'ea': ('cs',), 'cs': ()}[channel] + (
+                    'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst')
                 pos = next((i for i, child in enumerate(prop) if X.QName(child).localname in successors), len(prop))
                 prop.insert(pos, font)
             name = override or font.get('typeface', '')
             if name.startswith('+'):
-                match = re.fullmatch(r'\+(mj|mn)-(lt|ea)', name)
+                match = re.fullmatch(r'\+(mj|mn)-(lt|ea|cs)', name)
                 if not match:
                     raise ValueError(f'Unsupported donor theme font {name}')
                 family = fonts.find('a:' + ('majorFont' if match[1] == 'mj' else 'minorFont'), NS)
-                face = family.find('a:' + ('latin' if match[2] == 'lt' else 'ea'), NS)
+                face = family.find('a:' + ('latin' if match[2] == 'lt' else match[2]), NS)
                 name = face.get('typeface') if face is not None else None
                 if not name and match[2] == 'ea' and prop.get('lang','').lower() in ('zh-cn','zh-sg'):
                     face = family.find('a:font[@script="Hans"]', NS)
@@ -123,31 +131,108 @@ def materialize_styles(package, part, node, options):
             if not name:
                 raise ValueError(f'Unresolved {channel} font; specify {channel}_font')
             font.set('typeface', name)
+    if 'default_text_rgb' in options:
+        for prop in node.xpath('.//a:r[a:t]/a:rPr', namespaces=NS):
+            if not prop.xpath(FILL_TAGS + ' | a:blipFill | a:grpFill', namespaces=NS):
+                set_text_color(prop, options['default_text_rgb'])
+
+
+def materialize_shape_style(shape, theme):
+    """Materialize only theme matrix properties that have an unambiguous native equivalent."""
+    style, props = shape.find('p:style', NS), shape.find('p:spPr', NS)
+    matrix = theme.find('.//a:fmtScheme', NS)
+    for name, styles, explicit in (
+            ('fillRef', 'fillStyleLst', FILL_TAGS + ' | a:grpFill | a:blipFill'),
+            ('lnRef', 'lnStyleLst', 'a:ln[a:noFill]'),
+            ('effectRef', 'effectStyleLst', 'a:effectLst | a:effectDag')):
+        ref = style.find(f'a:{name}', NS)
+        index = int(ref.get('idx', '0')) if ref is not None else 0
+        if props.xpath(explicit, namespaces=NS) or not index:
+            continue
+        if name == 'lnRef' and props.find('a:ln', NS) is not None:
+            raise ValueError('Partially inherited shape line requires whole-page reuse')
+        if name == 'fillRef' and index >= 1001:
+            styles, index = 'bgFillStyleLst', index - 1000
+        entries = matrix.find(f'a:{styles}', NS) if matrix is not None else None
+        if entries is None or not 1 <= index <= len(entries):
+            raise ValueError(f'Unresolved shape style {name}')
+        paint = copy.deepcopy(entries[index - 1])
+        if name == 'effectRef':
+            if len(paint) != 1 or paint[0].tag != f'{{{A}}}effectLst':
+                raise ValueError('Complex theme effect requires whole-page reuse')
+            paint = paint[0]
+        for placeholder in paint.xpath('.//a:schemeClr[@val="phClr"]', namespaces=NS):
+            if len(ref) != 1:
+                raise ValueError('Missing theme placeholder color')
+            resolved = copy.deepcopy(ref[0])
+            resolved.extend(copy.deepcopy(list(placeholder)))
+            placeholder.getparent().replace(placeholder, resolved)
+        successors = props.xpath('./a:ln | ./a:effectLst | ./a:effectDag | ./a:scene3d | ./a:sp3d | ./a:extLst', namespaces=NS)
+        if name != 'fillRef':
+            successors = [n for n in successors if n.tag != f'{{{A}}}ln']
+        props.insert(props.index(successors[0]) if successors else len(props), paint)
+    if not props.xpath(FILL_TAGS, namespaces=NS) and style.find('a:fillRef', NS) is not None:
+        next_node = props.xpath('./a:ln | ./a:effectLst | ./a:effectDag | ./a:scene3d | ./a:sp3d | ./a:extLst', namespaces=NS)
+        props.insert(props.index(next_node[0]) if next_node else len(props), X.Element(f'{{{A}}}noFill'))
+    # The explicit-native check below still requires font, size and foreground on every run.
+    shape.remove(style)
+
+
+def apply_shape_styles(node, options):
+    styles = options.get('shape_styles', {})
+    if not isinstance(styles, dict):
+        raise ValueError('shape_styles must be keyed by donor shape ID')
+    from typography import style_shape
+
+    shapes = {shape.find('p:nvSpPr/p:cNvPr', NS).get('id'): shape
+              for shape in node.xpath('descendant-or-self::p:sp', namespaces=NS)}
+    for ident, style in styles.items():
+        if (ident not in shapes or not isinstance(style, dict)
+                or set(style) - {'text_rgb', 'size', 'spacing', 'align', 'box'}):
+            raise ValueError('Invalid shape_styles entry')
+        if 'size' in style and (not finite_number(style['size']) or not 1 <= style['size'] <= 400):
+            raise ValueError('Invalid component font size')
+        if 'spacing' in style and (type(style['spacing']) is not int or not -4000 <= style['spacing'] <= 4000):
+            raise ValueError('Invalid component character spacing')
+        if 'align' in style and style['align'] not in ('l', 'ctr', 'r'):
+            raise ValueError('Invalid component text alignment')
+        if 'box' in style and (not isinstance(style['box'], dict) or set(style['box']) - {'x', 'y', 'cx', 'cy'}
+                               or any(type(v) is not int or k in ('cx', 'cy') and v <= 0
+                                      for k, v in style['box'].items())):
+            raise ValueError('Shape box must use integer local EMU coordinates and positive extents')
+        shape = shapes[ident]
+        style_shape(shape, {k: v for k, v in style.items() if k != 'text_rgb'})
+        if 'text_rgb' in style:
+            for prop in shape.xpath('./p:txBody//a:rPr | ./p:txBody//a:defRPr | ./p:txBody//a:endParaRPr', namespaces=NS):
+                set_text_color(prop, style['text_rgb'])
 
 
 def explicit_native_component(target, source, node):
     """Allow a self-styled text/shape group to cross theme boundaries."""
     drawings = [tuple(xml(pkg['ppt/presentation.xml']).find(f'{{{P}}}sldSz').get(k) for k in ('cx', 'cy'))
                 for pkg in (target, source)]
-    if drawings[0] != drawings[1]:
+    if any(abs(int(a) - int(b)) > 1 for a, b in zip(*drawings)):
         raise ValueError('Explicit native import also requires the same canvas size')
     donor = xml(source['ppt/presentation.xml'])
     if donor.find(f'{{{P}}}embeddedFontLst') is not None:
         raise ValueError('Explicit native import cannot transfer embedded fonts')
-    if (X.QName(node).localname not in {'sp', 'grpSp'}
+    table = table_element(node)
+    if ((X.QName(node).localname not in {'sp', 'grpSp'} and table is None)
             or node.xpath('.//p:pic | .//p:graphicFrame | .//p:cxnSp | .//p:contentPart | .//p:style | .//p:ph | .//a:fld | .//a:schemeClr | .//a:sysClr', namespaces=NS)
             or any(key.startswith(f'{{{R}}}') for child in node.iter() for key in child.attrib)):
-        raise ValueError('Explicit native import requires a self-styled shape/group without themed values or dependencies')
+        raise ValueError('Explicit native import requires a self-styled shape, group or table without themed values or dependencies')
     for shape in node.xpath('self::p:sp | .//p:sp', namespaces=NS):
         if not shape.xpath('./p:spPr/a:noFill | ./p:spPr/a:solidFill | ./p:spPr/a:gradFill', namespaces=NS):
             raise ValueError('Each explicit shape must specify its fill')
-        for run in shape.xpath('./p:txBody//a:r[a:t]', namespaces=NS):
-            prop = run.find(f'{{{A}}}rPr')
-            if prop is None or int(prop.get('sz', '0')) <= 0 or not prop.xpath('./a:solidFill/a:srgbClr', namespaces=NS):
-                raise ValueError('Every explicit text run must set size and RGB foreground')
-            fonts = [prop.find(f'{{{A}}}{name}') for name in ('latin', 'ea')]
-            if any(font is None or not font.get('typeface') or font.get('typeface').startswith('+') for font in fonts):
-                raise ValueError('Every explicit text run must name Latin and East Asian fonts')
+    if table is not None:
+        require_explicit_cells(table)
+    for run in node.xpath('.//a:r[a:t[normalize-space()]]', namespaces=NS):
+        prop = run.find(f'{{{A}}}rPr')
+        if prop is None or int(prop.get('sz', '0')) <= 0 or not prop.xpath('./a:solidFill/a:srgbClr', namespaces=NS):
+            raise ValueError('Every explicit text run must set size and RGB foreground')
+        fonts = [prop.find(f'{{{A}}}{name}') for name in ('latin', 'ea')]
+        if any(font is None or not font.get('typeface') or font.get('typeface').startswith('+') for font in fonts):
+            raise ValueError('Every explicit text run must name Latin and East Asian fonts')
 
 
 def import_text(node, item, source_slide, donor):
@@ -167,24 +252,44 @@ def import_text(node, item, source_slide, donor):
             replace_text(target_object(node, child, source_slide), child)
 
 
-def apply_fill_colors(node, item):
-    colors = item.get('fill_colors', {})
-    if not colors:
+def scale_imported_node(node, scale):
+    """Proportionally scale an imported root shape or group within safe bounds."""
+    if not finite_number(scale) or not 0.75 <= float(scale) <= 1.15:
+        raise ValueError('Imported component scale must be between 0.75 and 1.15')
+    factor = float(scale)
+    if abs(factor - 1.0) < 1e-4:
         return
-    if X.QName(node).localname not in {'sp', 'grpSp'} or not isinstance(colors, dict) or any(
+    xfrms = node.xpath('./p:spPr/a:xfrm | ./p:grpSpPr/a:xfrm', namespaces=NS)
+    if len(xfrms) != 1:
+        raise ValueError('Imported scaled component requires an explicit root transform')
+    ext = xfrms[0].find(f'{{{A}}}ext')
+    if ext is None or not ext.get('cx') or not ext.get('cy'):
+        raise ValueError('Imported scaled component lacks root extents')
+    ext.set('cx', str(max(1, round(int(ext.get('cx')) * factor))))
+    ext.set('cy', str(max(1, round(int(ext.get('cy')) * factor))))
+
+
+def apply_color_mapping(node, item, field, selector):
+    colors = item.get(field, {})
+    if not isinstance(colors, dict) or any(
             not isinstance(v, str) or not RGB.fullmatch(v) for pair in colors.items() for v in pair):
-        raise ValueError('fill_colors needs native shapes and six-digit RGB mappings')
+        raise ValueError(f'{field} needs six-digit RGB mappings')
     mapping = {key.upper(): value.upper() for key, value in colors.items()}
     if len(mapping) != len(colors):
         raise ValueError('Repeated source colors in fill_colors')
     found = set()
-    for value in node.xpath(FILL_RGB, namespaces=NS):
+    for value in node.xpath(selector, namespaces=NS):
         old = value.get('val').upper()
         if old in mapping:
             value.set('val', mapping[old])
             found.add(old)
     if found != set(mapping):
-        raise ValueError('Fill palette contains a color absent from the selected shape fills')
+        raise ValueError(f'{field} contains a color absent from the selected object')
+
+
+def apply_fill_colors(node, item):
+    apply_color_mapping(node, item, 'fill_colors', FILL_RGB)
+    apply_color_mapping(node, item, 'line_colors', LINE_RGB)
 
 
 def check_component_style(donor, destroot, item, data, original_refs):
@@ -221,8 +326,8 @@ def visual_signature(node):
     return fingerprint(node)
 
 
-def registered_text_edit(item, source):
-    from registry import component_edit, load
+def registered_source(item, source):
+    from registry import load, resolve_component
 
     binding = item['registered_component']
     registration = load(binding.get('library'), item['source_sha256'])
@@ -230,6 +335,17 @@ def registered_text_edit(item, source):
             or registration['registry_sha256'] != binding.get('registry_sha256')
             or registration['source'] != source):
         raise ValueError('Cross-template component registration changed; review again')
+    record = resolve_component(registration, binding['component_id'])
+    if str(item['shape_id']) != record['shape_id'] or item['source_slide'] != record['source_slide']:
+        raise ValueError('Registered import must match the reviewed source object')
+    return registration
+
+
+def registered_text_edit(item, source):
+    from registry import component_edit
+
+    registration = registered_source(item, source)
+    binding = item['registered_component']
     if 'props' not in item or any(field in item for field in ('text', 'node_texts', 'child_replacements')):
         raise ValueError('Registered imports require props as their only text input')
 
@@ -248,15 +364,44 @@ def registered_text_edit(item, source):
     return edit
 
 
-def import_objects(target, plan_path, output):
-    target, plan_path, output = Path(target).resolve(), Path(plan_path).resolve(), Path(output).resolve()
-    if output.exists() or output == target:
-        raise ValueError('Use a new output file; original and existing outputs are protected')
+def stage_object(data, destpart, staging_donor, srcpart, source_root, donor, marker, tmp, index):
     if not (BACKEND / 'node_modules/pptx-automizer/package.json').is_file():
         raise ValueError(f'Optional backend missing: run npm ci --ignore-scripts in {BACKEND}')
     node = shutil.which('node')
     if not node:
         raise ValueError('pptx-automizer requires Node.js 20 or newer')
+    source_name = donor.xpath('./*/p:cNvPr/@name', namespaces=NS)[0]
+    if sum(n == source_name for n in source_root.xpath('//p:cNvPr/@name', namespaces=NS)) != 1:
+        raise ValueError('Donor shape name is not unique; use another object or rename a copy explicitly')
+    # Staging receives the current target state, but only the imported object
+    # is copied back. Existing target objects/notes/timing never come from this stage.
+    current = tmp / f'target-{index}.pptx'; save_package(current, data)
+    staged = tmp / f'staged-{index}.pptx'
+    request = {'target': str(current), 'donor': str(staging_donor), 'target_part_number': physical_number(destpart),
+               'source_part_number': physical_number(srcpart), 'source_name': source_name,
+               'marker': marker, 'output': str(staged)}
+    request_path = tmp / f'request-{index}.json'; write_json(request_path, request)
+    process = subprocess.run([node, str(BACKEND / 'import-object.mjs'), str(request_path)],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+    if process.returncode or not staged.is_file():
+        raise ValueError(f'pptx-automizer staging failed: {process.stderr[-3000:]} {process.stdout[-1000:]}')
+    stage_data = entries(staged); stagepart = refs(staged)[0].part_name
+    stage_root = xml(stage_data[stagepart])
+    matched = [n for n in objects(stage_root).values() if n.xpath('./*/p:cNvPr/@name', namespaces=NS) == [marker]]
+    if len(matched) != 1:
+        raise ValueError('Staging did not produce exactly one marked object')
+    new = copy.deepcopy(matched[0])
+    if visual_signature(donor) != visual_signature(new):
+        raise ValueError('Importer changed object styles/geometry; refuse to publish')
+    if donor.xpath('.//a:t/text()', namespaces=NS) != new.xpath('.//a:t/text()', namespaces=NS):
+        raise ValueError('Importer changed donor text unexpectedly')
+    return new, stage_data, stagepart
+
+
+def import_objects(target, plan_path, output):
+    target, plan_path, output = Path(target).resolve(), Path(plan_path).resolve(), Path(output).resolve()
+    if output.exists() or output == target:
+        raise ValueError('Use a new output file; original and existing outputs are protected')
     plan_bytes = plan_path.read_bytes()
     plan_hash = hashlib.sha256(plan_bytes).hexdigest()
     plan = json.loads(plan_bytes.decode('utf-8-sig'))
@@ -268,10 +413,23 @@ def import_objects(target, plan_path, output):
     original, original_refs = entries(target), refs(target)
     data = dict(original)
     types = xml(data['[Content_Types].xml'])
-    audit = []
+    target_theme = None
+    audit, backends = [], set()
+    removed_by_slide = {}
     with tempfile.TemporaryDirectory(prefix='ppt-object-import-') as tmp:
         tmp = Path(tmp)
         for index, item in enumerate(imports):
+            item = dict(item)
+            if item.get('auto_theme_adapt'):
+                from asset_finder import compute_accent_color_map, extract_target_theme
+
+                if target_theme is None:
+                    target_theme = extract_target_theme(target)
+                item.setdefault('style_policy', 'explicit_native')
+                item.setdefault('materialize_styles', True)
+                item.setdefault('latin_font', target_theme['latin_font'])
+                item.setdefault('ea_font', target_theme['ea_font'])
+                item.setdefault('cs_font', target_theme['latin_font'])
             source = (plan_path.parent / item['from_pptx']).resolve()
             if source == output or item.get('source_sha256') != sha(source):
                 raise ValueError('Missing/stale donor source_sha256 or donor/output conflict')
@@ -283,13 +441,45 @@ def import_objects(target, plan_path, output):
             source_root = xml(source_data[srcpart])
             donor = target_object(source_root, item, source_slide)
             policy = item.get('style_policy', 'inheritance')
-            staging_donor = source
-            if item.get('materialize_styles'):
+            tbl = table_element(donor)
+            is_table = tbl is not None
+            if ((X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} and not is_table)
+                    or donor.getparent().tag != f'{{{P}}}spTree'):
+                raise ValueError('Expected a top-level shape, picture, group, or native table')
+            if is_table != ('table' in item):
+                raise ValueError('A native table requires table options; other objects cannot use them')
+            if donor.xpath('.//p:ph | .//a:fld | .//a:hlinkClick | .//a:hlinkMouseOver | .//p:contentPart'
+                           ' | .//mc:AlternateContent | .//p:graphicFrame',
+                           namespaces=dict(NS, mc='http://schemas.openxmlformats.org/markup-compatibility/2006')):
+                raise ValueError('Donor has an unsupported placeholder, link, field or embedded object')
+            shape_ids = set(donor.xpath('.//p:cNvPr/@id', namespaces=NS))
+            if shape_ids & set(source_root.xpath('.//p:timing//@spid', namespaces=NS)):
+                raise ValueError('Selected donor object has animations; clone its full source slide to preserve them')
+            for n in donor.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
+                if n.get('id') not in shape_ids:
+                    raise ValueError('Group connects to an object outside the selected group')
+            if item.get('materialize_styles') or item.get('shape_styles'):
                 if policy != 'explicit_native':
-                    raise ValueError('materialize_styles requires explicit_native policy')
-                materialize_styles(source_data, srcpart, donor, item)
-                staging_donor = tmp / f'donor-{index}.pptx'
-                save_package(staging_donor, {**source_data, srcpart: dump_xml(source_root)})
+                    raise ValueError('Style materialization and overrides require explicit_native policy')
+                if item.get('materialize_styles'):
+                    materialize_styles(source_data, srcpart, donor, item)
+                apply_shape_styles(donor, item)
+            if item.get('auto_theme_adapt') and 'fill_colors' not in item:
+                from asset_finder import compute_accent_color_map
+
+                donor_fills = explicit_style(donor).get('fill_rgb', [])
+                auto_map = compute_accent_color_map(donor_fills, target_theme['accent_colors'])
+                if auto_map:
+                    item['fill_colors'] = auto_map
+            if 'scale' in item:
+                scale_imported_node(donor, item['scale'])
+            if is_table:
+                freeze_style_id(tbl, data, source_data, explicit_native=policy == 'explicit_native')
+                if any(k in item for k in ('text', 'node_texts', 'child_replacements', 'props')):
+                    raise ValueError('Native table text must be filled through table.cells')
+                edit_table(donor, item['table'])
+                if 'position_emu' not in item and {'column_widths_emu', 'row_heights_emu'} & item['table'].keys():
+                    raise ValueError('Position is required when resizing an imported table')
             if policy == 'explicit_native':
                 if 'position_emu' not in item or 'protect_shape_ids' not in item:
                     raise ValueError('Explicit native import needs measured placement and protection')
@@ -298,45 +488,39 @@ def import_objects(target, plan_path, output):
                 check_inheritance(data, destpart, source_data, srcpart)
             else:
                 raise ValueError('Unknown component style policy')
-            if X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} or donor.getparent().tag != f'{{{P}}}spTree':
-                raise ValueError('Import supports top-level text/decorative shapes, pictures, and groups only')
-            if donor.xpath('.//p:ph | .//a:hlinkClick | .//a:hlinkMouseOver', namespaces=NS):
-                raise ValueError('Placeholders/hyperlinked objects require explicit PowerPoint handling')
-            shape_ids = set(donor.xpath('.//p:cNvPr/@id', namespaces=NS))
-            if any(n.get('spid') in shape_ids for n in source_root.xpath('.//p:timing//p:spTgt', namespaces=NS)):
-                raise ValueError('Selected donor object has animations; clone its full source slide to preserve them')
-            for n in donor.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
-                if n.get('id') not in shape_ids:
-                    raise ValueError('Group connects to an object outside the selected group')
-            source_name = donor.xpath('./*/p:cNvPr/@name', namespaces=NS)[0]
-            if sum(n == source_name for n in source_root.xpath('//p:cNvPr/@name', namespaces=NS)) != 1:
-                raise ValueError('Donor shape name is not unique; use another object or rename a copy explicitly')
             style_report = check_component_style(donor, xml(original[destpart]), item, original, original_refs)
-            # Staging receives the current target state, but only the imported object
-            # is copied back. Existing target objects/notes/timing never come from this stage.
-            current = tmp / f'target-{index}.pptx'; save_package(current, data)
-            staged = tmp / f'staged-{index}.pptx'
-            marker = f'WorkbenchImport_{index}_{sha(source)[:12]}'
-            request = {'target': str(current), 'donor': str(staging_donor), 'target_part_number': physical_number(destpart),
-                       'source_part_number': physical_number(srcpart), 'source_name': source_name,
-                       'marker': marker, 'output': str(staged)}
-            request_path = tmp / f'request-{index}.json'; write_json(request_path, request)
-            process = subprocess.run([node, str(BACKEND / 'import-object.mjs'), str(request_path)],
-                                     capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-            if process.returncode or not staged.is_file():
-                raise ValueError(f'pptx-automizer staging failed: {process.stderr[-3000:]} {process.stdout[-1000:]}')
-            stage_data = entries(staged); stagepart = refs(staged)[0].part_name
-            stage_root = xml(stage_data[stagepart])
-            matched = [n for n in objects(stage_root).values() if n.xpath('./*/p:cNvPr/@name', namespaces=NS) == [marker]]
-            if len(matched) != 1:
-                raise ValueError('Staging did not produce exactly one marked object')
-            new = copy.deepcopy(matched[0])
-            if visual_signature(donor) != visual_signature(new):
-                raise ValueError('Importer changed object styles/geometry; refuse to publish')
-            if donor.xpath('.//a:t/text()', namespaces=NS) != new.xpath('.//a:t/text()', namespaces=NS):
-                raise ValueError('Importer changed donor text unexpectedly')
-            import_text(new, item, source_slide, source)
+            marker = f'WorkbenchImport_{index}_{item["source_sha256"][:12]}'
+            has_dependencies = any(key.startswith(f'{{{R}}}') for n in donor.iter() for key in n.attrib)
+            if has_dependencies:
+                if is_table:
+                    raise ValueError('Native table import does not support external parts or hyperlinks')
+                new, stage_data, stagepart = stage_object(
+                    data, destpart, source, srcpart, source_root, donor, marker, tmp, index)
+                backends.add('pptx-automizer@0.9.4')
+            else:
+                new = copy.deepcopy(donor)
+                new.xpath('./*/p:cNvPr', namespaces=NS)[0].set('name', marker)
+                stage_data, stagepart = source_data, srcpart
+                backends.add('native OOXML')
+            if 'registered_component' in item and is_table:
+                registered_source(item, source)
+            elif not is_table:
+                import_text(new, item, source_slide, source)
             apply_fill_colors(new, item)
+            destroot = xml(data[destpart])
+            existing = objects(destroot)
+            requested = item.get('remove_shapes', [])
+            if requested and 'position_emu' not in item:
+                raise ValueError('Position is required when replacing destination objects')
+            if isinstance(requested, list) and any(ident not in objects(xml(original[destpart])) for ident in requested):
+                raise ValueError('Only original destination objects can be removed')
+            removed = removal_ids(destroot, {'remove_shapes': requested, 'source_slide': destination_slide,
+                                             'protected_shape_ids': item.get('protect_shape_ids', [])})
+            tree = destroot.find(f'{{{P}}}cSld/{{{P}}}spTree')
+            if any(existing[ident].getparent() is not tree and not set(
+                    existing[ident].xpath('ancestor::p:grpSp/p:nvGrpSpPr/p:cNvPr/@id', namespaces=NS)) & removed
+                    for ident in removed):
+                raise ValueError('Remove complete top-level destination objects only')
             if 'position_emu' in item:
                 from layout import overlap, protected_boxes
 
@@ -351,7 +535,7 @@ def import_objects(target, plan_path, output):
                 if 'protect_shape_ids' in item:
                     raise ValueError('Position is required when protecting target objects')
                 placement = None
-            destroot = xml(data[destpart]); destrels = xml(data[rels_name(destpart)])
+            destrels = xml(data[rels_name(destpart)])
             stagerels = xml(stage_data[rels_name(stagepart)])
             stagetypes = xml(stage_data['[Content_Types].xml'])
             override = {n.get('PartName', '').lstrip('/'): n.get('ContentType') for n in stagetypes if n.get('PartName')}
@@ -384,26 +568,42 @@ def import_objects(target, plan_path, output):
                     X.SubElement(destrels, f'{{{REL}}}Relationship', Id=newrid, Type=rel.get('Type'),
                                  Target=posixpath.relpath(imported_part, posixpath.dirname(destpart)))
                     n.set(key, newrid)
-            next_id = max((int(k) for k in objects(destroot)), default=1) + 1
+            next_id = max((int(k) for k in set(existing) | removed_by_slide.get(destination_slide, set())), default=1) + 1
             id_map = {}
             for props in new.xpath('.//p:cNvPr', namespaces=NS):
                 id_map[props.get('id')] = str(next_id); props.set('id', str(next_id)); next_id += 1
             for connection in new.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
                 connection.set('id', id_map[connection.get('id')])
-            tree = destroot.find(f'{{{P}}}cSld/{{{P}}}spTree'); ext = tree.find(f'{{{P}}}extLst')
-            tree.insert(list(tree).index(ext) if ext is not None else len(tree), new)
-            data[destpart], data[rels_name(destpart)] = dump_xml(destroot), dump_xml(destrels)
+            ext = tree.find(f'{{{P}}}extLst')
+            replaced = [child for child in tree if child.xpath('./*/p:cNvPr/@id', namespaces=NS)
+                        and child.xpath('./*/p:cNvPr/@id', namespaces=NS)[0] in removed]
+            insert_at = tree.index(replaced[0]) if replaced else (tree.index(ext) if ext is not None else len(tree))
+            for old in replaced:
+                tree.remove(old)
+            removed_by_slide.setdefault(destination_slide, set()).update(removed)
+            tree.insert(insert_at, new)
+            data[destpart] = dump_xml(destroot)
+            if has_dependencies:
+                data[rels_name(destpart)] = dump_xml(destrels)
             audit.append({'from_pptx': str(source), 'source_sha256': sha(source), 'source_slide': source_slide,
                           'source_shape_id': str(item['shape_id']), 'destination_slide': destination_slide,
                           'style_policy': policy, 'fill_colors': item.get('fill_colors', {}), 'style_compatibility': style_report,
-                          'imported_name': marker, 'purpose': item.get('purpose'), 'geometry': 'translated at native size' if placement else 'original coordinates retained',
+                          'imported_name': marker, 'imported_shape_id': id_map[str(item['shape_id'])],
+                          'kind': 'table' if is_table else X.QName(donor).localname,
+                          'removed_shape_ids': sorted(removed), 'purpose': item.get('purpose'),
+                          'geometry': 'placed at planned size' if placement else 'original position retained',
                           **({'placed_box': placement} if placement else {})})
-        data['[Content_Types].xml'] = dump_xml(types)
+        if 'pptx-automizer@0.9.4' in backends:
+            data['[Content_Types].xml'] = dump_xml(types)
         # Existing object trees must be exactly unchanged, including text and IDs.
-        for ref in original_refs:
+        for number, ref in enumerate(original_refs, 1):
             original_objects = objects(xml(original[ref.part_name])); current_objects = objects(xml(data[ref.part_name]))
             for key, before in original_objects.items():
                 after = current_objects.get(key)
+                if key in removed_by_slide.get(number, set()):
+                    if after is not None:
+                        raise ValueError('Removed destination object still exists')
+                    continue
                 if after is None or fingerprint(before) != fingerprint(after) or before.xpath('.//a:t/text()', namespaces=NS) != after.xpath('.//a:t/text()', namespaces=NS):
                     raise ValueError('Existing target object changed during import')
             for tag in ['timing', 'transition']:
@@ -423,7 +623,7 @@ def import_objects(target, plan_path, output):
         publish_package(output, data)
     report = {'output': str(output), 'source_sha256': plan['source_sha256'], 'output_sha256': sha(output),
               'plan_sha256': plan_hash,
-              'backend': 'pptx-automizer@0.9.4 staging + native preservation adapter', 'imports': audit,
+              'backend': ' + '.join(sorted(backends)), 'imports': audit,
               'validation': validate(output), 'visual_review': 'required; no imported-object animation support'}
     from workbench import write_new_json
     write_new_json(output.with_suffix('.imports.json'), report)

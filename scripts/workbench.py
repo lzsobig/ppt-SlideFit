@@ -427,7 +427,7 @@ def translate_object(new, data, position):
     """Translate an original object at native size and return its slide-space box."""
     if not isinstance(position, dict) or set(position) != {'x', 'y'} or any(type(v) is not int or v < 0 for v in position.values()):
         raise ValueError('position_emu must contain nonnegative integer x/y only; scaling is not supported')
-    xforms = new.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm', namespaces=NS)
+    xforms = new.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm|./p:xfrm', namespaces=NS)
     if len(xforms) != 1:
         raise ValueError('Component requires an explicit transform for translation')
     if int(xforms[0].get('rot', '0')) % 21600000:
@@ -771,7 +771,11 @@ def install_health(root=None):
         'references/career-defense.md',
         'references/scientific-template.md',
         'references/pdf-assets.md',
+        'references/visual-critic.md',
         'scripts/layout.py',
+        'scripts/preflight.py',
+        'scripts/auto_polish.py',
+        'scripts/asset_finder.py',
         'scripts/profile.py',
         'scripts/media_assets.py',
         'scripts/pdf_assets.py',
@@ -793,6 +797,8 @@ def install_health(root=None):
         'tests/test_profile.py',
         'tests/test_storyboard.py',
         'tests/test_page_design.py',
+        'tests/test_quality_loop.py',
+        'tests/test_asset_finder.py',
     ]
     missing = [name for name in required if not (root / name).is_file()]
     result = {'ok': not missing, 'root': str(root), 'missing': missing, 'manifest_verified': None}
@@ -887,6 +893,18 @@ def main():
     a = sub.add_parser('analyze'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('portrait', help='Profile an unregistered PPTX'); a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('apply'); a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
+    a.add_argument('--preflight', action='store_true', help='Run preflight capacity/hygiene/image gate before apply')
+    a = sub.add_parser('preflight', help='Check slot capacity, text hygiene, and image fit before apply')
+    a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output')
+    a.add_argument('--stale-term', action='append', default=[])
+    a.add_argument('--auto-trim-dir'); a.add_argument('--strict', action='store_true')
+    a = sub.add_parser('auto-polish', help='Apply bounded deterministic CJK, spacing, and overflow scale micro-repairs')
+    a.add_argument('pptx'); a.add_argument('-o', '--output', required=True)
+    a.add_argument('--delivery'); a.add_argument('--plan')
+    a.add_argument('--min-body-pt', type=float, default=11.0)
+    a.add_argument('--min-title-pt', type=float, default=18.0)
+    a = sub.add_parser('import-objects', help='Borrow native components from one or more presentations')
+    a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('recommend', help='Plan an outline or query reviewed pages and components')
     a.add_argument('analysis'); a.add_argument('--brief', required=True)
     a.add_argument('--page-catalog'); a.add_argument('--pool', nargs='?', const='', metavar='LIBRARY')
@@ -895,11 +913,21 @@ def main():
     a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('check-bindings', help='Audit native targets before writing a deck')
     a.add_argument('pptx'); a.add_argument('plan'); a.add_argument('-o', '--output', required=True)
+    a = sub.add_parser('find-assets', help='Fast-search local main templates and donor libraries with contact sheet')
+    a.add_argument('--query', default=''); a.add_argument('--profile', default='general')
+    a.add_argument('--shape'); a.add_argument('--items', type=int)
+    a.add_argument('--tolerance', type=int, default=1)
+    a.add_argument('--kind', choices=['both', 'pages', 'components'], default='both')
+    a.add_argument('--target'); a.add_argument('--region-pt')
+    a.add_argument('--donor-only', action='store_true')
+    a.add_argument('--top-k', type=int, default=6)
+    a.add_argument('--contact-sheet'); a.add_argument('-o', '--output'); a.add_argument('--library')
     a = sub.add_parser('deliver', help='Check the exact deck and collect its final visual evidence')
     a.add_argument('pptx'); a.add_argument('--template', required=True); a.add_argument('--plan', required=True)
     a.add_argument('--previews'); a.add_argument('--observations'); a.add_argument('--slides')
     a.add_argument('--check-only', action='store_true'); a.add_argument('--stale-term', action='append', default=[])
     a.add_argument('--strict-whitespace', action='store_true')
+    a.add_argument('--aesthetic-gate', action='store_true')
     a.add_argument('--brief'); a.add_argument('--evidence'); a.add_argument('--design')
     a.add_argument('--research-observations'); a.add_argument('-o', '--output', required=True)
     a = sub.add_parser('validate'); a.add_argument('pptx'); a.add_argument('-o', '--output')
@@ -970,7 +998,27 @@ def main():
         write_new_json(Path(args.output), result)
         print(f"Profiled {len(result['pages'])} slides; visual review required")
         return 0
-    elif args.cmd == 'apply': result = apply(args.pptx, args.plan, args.output)
+    elif args.cmd == 'apply':
+        if args.preflight:
+            from preflight import run_preflight
+            pre = run_preflight(args.pptx, args.plan, strict=False)
+            if not pre['passed']:
+                raise ValueError('Preflight failed: ' + json.dumps(pre['findings'], ensure_ascii=False))
+        result = apply(args.pptx, args.plan, args.output)
+    elif args.cmd == 'preflight':
+        from preflight import run_preflight
+        result = run_preflight(args.pptx, args.plan, stale_terms=args.stale_term,
+                               auto_trim_dir=args.auto_trim_dir, strict=args.strict)
+        if args.output:
+            write_new_json(Path(args.output), result)
+    elif args.cmd == 'auto-polish':
+        from auto_polish import auto_polish
+        result = auto_polish(args.pptx, args.output, delivery_report=args.delivery, plan_path=args.plan,
+                             min_body_pt=args.min_body_pt, min_title_pt=args.min_title_pt)
+    elif args.cmd == 'import-objects':
+        from import_objects import import_objects
+
+        result = import_objects(args.pptx, args.plan, args.output)
     elif args.cmd == 'recommend':
         from page_selection import base_outline, pool
 
@@ -992,6 +1040,20 @@ def main():
         except (ValueError, OSError, KeyError, TypeError) as exc:
             result = {'passed': False, 'errors': [str(exc)]}
         write_new_json(Path(args.output), result)
+    elif args.cmd == 'find-assets':
+        from asset_finder import find_assets
+
+        region_pt = [float(x) for x in args.region_pt.split(',')] if args.region_pt else None
+        if region_pt is not None and len(region_pt) != 4:
+            p.error('--region-pt must be x,y,w,h')
+        result = find_assets(
+            query=args.query, profile=args.profile, content_shape=args.shape,
+            item_count=args.items, item_tolerance=args.tolerance, kind=args.kind,
+            target_pptx=args.target, target_region_pt=region_pt, library=args.library,
+            top_k=args.top_k, contact_sheet=args.contact_sheet, donor_only=args.donor_only,
+        )
+        if args.output:
+            write_new_json(Path(args.output), result)
     elif args.cmd == 'deliver':
         from delivery import assess
 
@@ -999,7 +1061,7 @@ def main():
                         observations=args.observations, slides=args.slides, stale_terms=args.stale_term,
                         check_only=args.check_only, brief=args.brief, evidence=args.evidence,
                         design_brief=args.design, research_observations=args.research_observations,
-                        strict_whitespace=args.strict_whitespace)
+                        strict_whitespace=args.strict_whitespace, aesthetic_gate=args.aesthetic_gate)
         print(json.dumps({'report': str(Path(args.output).resolve() / 'delivery.json'),
                           'passed': result['passed'], 'stages': result['stages']}, ensure_ascii=False, indent=2))
         return 0 if result['passed'] else 1

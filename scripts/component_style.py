@@ -5,7 +5,9 @@ import re
 from workbench import NS, xml
 
 
-FILL_RGB = './/p:spPr/a:solidFill/a:srgbClr | .//p:spPr/a:gradFill/a:gsLst/a:gs/a:srgbClr'
+FILL_RGB = ('.//p:spPr/a:solidFill/a:srgbClr | .//p:spPr/a:gradFill/a:gsLst/a:gs/a:srgbClr'
+            ' | .//a:tcPr/a:solidFill/a:srgbClr')
+LINE_RGB = './/p:spPr/a:ln/a:solidFill/a:srgbClr | .//a:tcPr/*[starts-with(local-name(), "ln")]/a:solidFill/a:srgbClr'
 RGB = re.compile('[A-Fa-f0-9]{6}')
 
 
@@ -20,7 +22,7 @@ def rgb_fills(node):
 
 
 def explicit_style(node):
-    texts = './/p:txBody//a:rPr'
+    texts = './/a:rPr'
     return {
         'fill_rgb': sorted(rgb_fills(node)),
         'text_rgb': values(node, f'{texts}/a:solidFill/a:srgbClr/@val'),
@@ -29,7 +31,7 @@ def explicit_style(node):
         'font_size_hundredths_pt': values(node, f'{texts}/@sz'),
         'bold_flags': values(node, f'{texts}/@b'),
         'line_width_emu': values(node, './/p:spPr/a:ln/@w'),
-        'line_rgb': values(node, './/p:spPr/a:ln/a:solidFill/a:srgbClr/@val'),
+        'line_rgb': values(node, f'({LINE_RGB})/@val'),
         'geometry_presets': values(node, './/p:spPr/a:prstGeom/@prst'),
         'geometry_adjustments': values(node, './/p:spPr/a:prstGeom/a:avLst/a:gd/@fmla'),
         'text_insets_emu': {edge: values(node, f'.//p:txBody/a:bodyPr/@{edge}Ins')

@@ -42,6 +42,98 @@ class VNextTest(unittest.TestCase):
         importer.materialize_styles(package, part, node, dict(latin_font='Times New Roman', ea_font='微软雅黑'))
         self.assertEqual(node.find('.//a:ea', w.NS).get('typeface'), '微软雅黑')
 
+    def test_import_native_table_and_replace_target_without_node(self):
+        from unittest.mock import patch
+
+        from import_objects import import_objects
+
+        target, donor = self.folder / 'base.pptx', self.folder / 'donor.pptx'
+        for path in (target, donor):
+            deck = Presentation()
+            page = deck.slides.add_slide(deck.slide_layouts[6])
+            page.shapes.add_textbox(Inches(1), Inches(.5), Inches(6), Inches(.6)).text = 'Keep title'
+            frame = page.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(6), Inches(2))
+            for row in frame.table.rows:
+                for cell in row.cells:
+                    cell.text = 'Old example'
+            deck.slides.add_slide(deck.slide_layouts[6])
+            deck.save(path)
+        values = [['区间方法', '覆盖率'], ['混合尺度', '95.0%']]
+        edits = [{'row': r, 'col': c, 'text': value} for r, row in enumerate(values) for c, value in enumerate(row)]
+        item = dict(from_pptx=donor.name, source_sha256=w.sha(donor), source_slide=1,
+                    shape_id=str(frame.shape_id), destination_slide=1, protect_shape_ids=['2'],
+                    position_emu=dict(x=int(Inches(1)), y=int(Inches(2))), remove_shapes=[str(frame.shape_id)],
+                    table=dict(cells=edits, column_widths_emu=[int(Inches(3)), int(Inches(2))]))
+        plan = self.folder / 'table-import.json'
+        w.write_json(plan, dict(source_sha256=w.sha(target), imports=[item]))
+        output = self.folder / 'result.pptx'
+        with patch('import_objects.stage_object', side_effect=AssertionError('Native table must bypass Node')):
+            result = import_objects(target, plan, output)
+        self.assertTrue(result['validation']['passed'])
+        receipt, = result['imports']
+        self.assertEqual(receipt['kind'], 'table')
+        self.assertEqual(receipt['removed_shape_ids'], [str(frame.shape_id)])
+        result_page = Presentation(output).slides[0]
+        title, new_table = result_page.shapes
+        self.assertEqual(title.text, 'Keep title')
+        self.assertTrue(new_table.has_table)
+        self.assertEqual(new_table.width, Inches(5))
+        self.assertEqual([[cell.text for cell in row.cells] for row in new_table.table.rows], values)
+        before, after = w.entries(target), w.entries(output)
+        self.assertEqual([name for name in before if before[name] != after[name]], [w.refs(target)[0].part_name])
+        for bad in (dict(table={'cells': edits[:2]}), dict(remove_shapes=['2']), dict(source_sha256='stale')):
+            with self.subTest(bad=bad):
+                w.write_json(plan, dict(source_sha256=w.sha(target), imports=[dict(item, **bad)]))
+                rejected = self.folder / 'rejected.pptx'
+                with self.assertRaises(ValueError):
+                    import_objects(target, plan, rejected)
+                self.assertFalse(rejected.exists())
+
+    def test_native_table_catalog_shows_editable_grid(self):
+        import components
+        import registry
+
+        donor = self.folder / 'table-donor.pptx'
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        frame = slide.shapes.add_table(2, 3, Inches(1), Inches(1), Inches(6), Inches(2))
+        deck.save(donor)
+        catalog = components.build(donor, self.folder / 'component-catalog.json')
+        record, = registry.compile_registry(catalog)['components']
+        self.assertEqual(record['shape_id'], str(frame.shape_id))
+        self.assertEqual(record['table_grid'], [2, 3])
+        self.assertTrue(record['usable'])
+        self.assertFalse(record['reviewed'])
+
+    def test_cross_theme_table_ignores_conflicting_target_style_with_explicit_cells(self):
+        from native_table import NO_STYLE_NO_GRID, freeze_style_id, table_element
+
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        frame = slide.shapes.add_table(1, 1, Inches(1), Inches(1), Inches(6), Inches(2))
+        donor = self.folder / 'native-table.pptx'
+        deck.save(donor)
+        package = w.entries(donor)
+        root = w.xml(package[w.refs(donor)[0].part_name])
+        table = table_element(w.objects(root)[str(frame.shape_id)])
+        style_id = table.findtext('a:tblPr/a:tableStyleId', namespaces=w.NS)
+        target_style_list = w.xml(package['ppt/tableStyles.xml'])
+        w.X.SubElement(target_style_list, f'{{{w.A}}}tblStyle', styleId=style_id, styleName='Different target style')
+        target = {**package, 'ppt/tableStyles.xml': w.dump_xml(target_style_list)}
+        with self.assertRaisesRegex(ValueError, 'differs in the target'):
+            freeze_style_id(table, target, package)
+        with self.assertRaisesRegex(ValueError, 'explicit fills and four borders'):
+            freeze_style_id(table, target, package, explicit_native=True)
+        cell = table.find('a:tr/a:tc/a:tcPr', w.NS)
+        for side in ('L', 'R', 'T', 'B'):
+            border = w.X.SubElement(cell, f'{{{w.A}}}ln{side}')
+            w.X.SubElement(border, f'{{{w.A}}}noFill')
+        fill = w.X.SubElement(cell, f'{{{w.A}}}solidFill')
+        w.X.SubElement(fill, f'{{{w.A}}}srgbClr', val='1A2B3C')
+        freeze_style_id(table, target, package, explicit_native=True)
+        self.assertEqual(table.findtext('a:tblPr/a:tableStyleId', namespaces=w.NS), NO_STYLE_NO_GRID)
+        self.assertEqual(cell.find('a:solidFill/a:srgbClr', w.NS).get('val'), '1A2B3C')
+
     def test_native_shape_fill_preserves_effect_and_readback(self):
         source, ids = make_template(self.folder)
         data = w.entries(source)

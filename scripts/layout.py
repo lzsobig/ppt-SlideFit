@@ -300,14 +300,24 @@ def placement_region(package, ref, limits, ids):
     return (x, y, width, height), protected_boxes(package, ref, ids)
 
 
-def place_component(record, region, protected):
+def place_component(record, region, protected, *, allow_scale=False, min_scale=0.75, max_scale=1.15):
     x, y, width, height = region
     box = record['box_emu']
-    placement = dict(x=x, y=y, cx=box['width'], cy=box['height'])
-    if placement['cx'] > width or placement['cy'] > height:
-        raise ValueError('larger_than_region_at_native_size')
+    scale = 1.0
+    cx, cy = box['width'], box['height']
+    if cx > width or cy > height:
+        if not allow_scale:
+            raise ValueError('larger_than_region_at_native_size')
+        scale = min(width / cx, height / cy)
+        if scale < min_scale:
+            raise ValueError('larger_than_region_even_with_safe_scale')
+        scale = min(scale, max_scale)
+        cx, cy = max(1, round(cx * scale)), max(1, round(cy * scale))
+    placement = dict(x=x, y=y, cx=cx, cy=cy)
     if any(overlap(placement, other) for other in protected):
         raise ValueError('overlaps_protected_objects')
+    if allow_scale and scale < 0.9999:
+        placement['scale'] = round(scale, 4)
     return placement
 
 

@@ -153,7 +153,13 @@ def score_slide(message, slide):
     content_slots = {item['slot_id'] for item in portrait['text_capacity']} if portrait else None
     slots = [slot for slot in slide.get('slots', []) if content_slots is None or slot['slot_id'] in content_slots]
     title = next((s for s in slots if s['slot_id'] == portrait.get('title_slot')), None) if portrait else None
-    title = title or next((s for s in slots if s.get('role') == 'title_candidate'), None)
+    if title is None:
+        candidates = [slot for slot in slots if slot.get('role') == 'title_candidate']
+        # A chapter number and a decorative divider can precede the actual heading.
+        title = next((slot for slot in candidates
+                      if re.search(r'[^\W\d_]', slot.get('text', ''))), None)
+        if title is None and candidates:
+            title = candidates[0]
     if title is None and slots:
         title = max(slots, key=lambda s: s.get('text_metrics', {}).get('font_size_px') or 0)
     bodies = [s for s in slots if s is not title]

@@ -220,6 +220,8 @@ def compile_registry(catalog):
                            'parameters': {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'type': 'object', 'properties': properties,
                                           'required': required, 'additionalProperties': False},
                            'variants': semantic.get('variants', [])})
+        if 'table_grid' in item:
+            registered[-1]['table_grid'] = item['table_grid']
     by_id = {r['component_id']: r for r in registered}
     for record in registered:
         Draft202012Validator.check_schema(record['parameters'])
@@ -390,7 +392,7 @@ def search_records(loaded, query, content_shape, item_count, destination_slide, 
             continue
         if content_shape and content_shape not in record['content_shapes'] or item_count and item_count != record['item_count']:
             continue
-        if destination_slide and (record['source_slide'] == destination_slide or inheritance_signature(package, refs[record['source_slide'] - 1].part_name) != signature):
+        if destination_slide and ('table_grid' in record or record['source_slide'] == destination_slide or inheritance_signature(package, refs[record['source_slide'] - 1].part_name) != signature):
             continue
         haystack = ' '.join([record['name'] or '', record['description']] + record['tags'] + record['content_shapes']).casefold()
         if query and not all(term in haystack for term in query.casefold().split()):
@@ -457,6 +459,7 @@ def suggest(library, template_id, request_path):
 def parameter_schema(library, template_id, component_id, variant=None):
     loaded = load(library, template_id); record = resolve_component(loaded, component_id, variant)
     return {'template_id': template_id, 'registry_sha256': loaded['registry_sha256'], 'component_id': record['component_id'],
+            **({'table_grid': record['table_grid'], 'edit_field': 'table.cells'} if 'table_grid' in record else {}),
             'slots': record['slots'], 'parameters': record['parameters']}
 
 

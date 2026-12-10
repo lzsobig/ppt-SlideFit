@@ -25,6 +25,26 @@ def font_runs(text):
     return [{'points': points, 'characters': count} for points, count in sorted(counts.items())]
 
 
+def inspect_text_bounds(shape, location, issues, record):
+    if shape.HasTextFrame and shape.TextFrame.HasText:
+        frame = shape.TextFrame2
+        text = frame.TextRange
+        available_width = float(shape.Width) - float(frame.MarginLeft) - float(frame.MarginRight)
+        available = float(shape.Height) - float(frame.MarginTop) - float(frame.MarginBottom)
+        if record is not None:
+            record.update(text_bounds_status='available',text_bounds_points=dict(x=float(text.BoundLeft),y=float(text.BoundTop),cx=float(text.BoundWidth),cy=float(text.BoundHeight)),
+                          available_text_size_points=dict(cx=available_width,cy=available))
+            try:
+                record['font_runs'] = font_runs(text)
+                record['font_measurement'] = 'measured' if record['font_runs'] else 'no_resolved_runs'
+            except Exception:
+                record['font_measurement'] = 'unavailable'
+        if float(text.BoundHeight) > available + 2:
+            issues.append({**location, 'kind': 'possible_text_overflow', 'text_height': float(text.BoundHeight), 'available_height': available})
+        if float(text.BoundWidth) > available_width + 2:
+            issues.append({**location,'kind':'possible_text_overflow','text_width':float(text.BoundWidth)})
+
+
 def inspect_shape(shape, slide, issues, metrics=None, parent_path=None):
     record=None
     try:
@@ -37,27 +57,25 @@ def inspect_shape(shape, slide, issues, metrics=None, parent_path=None):
         if shape.Type == 6:  # group
             for i in range(1, shape.GroupItems.Count + 1):
                 inspect_shape(shape.GroupItems.Item(i), slide, issues, metrics, path)
-        if shape.HasTextFrame and shape.TextFrame.HasText:
-            frame = shape.TextFrame2
-            text = frame.TextRange
-            available = float(shape.Height) - float(frame.MarginTop) - float(frame.MarginBottom)
-            if record is not None:
-                record.update(text_bounds_status='available',text_bounds_points=dict(x=float(text.BoundLeft),y=float(text.BoundTop),cx=float(text.BoundWidth),cy=float(text.BoundHeight)),
-                              available_text_size_points=dict(cx=float(shape.Width)-float(frame.MarginLeft)-float(frame.MarginRight),cy=available))
-                try:
-                    record['font_runs'] = font_runs(text)
-                    record['font_measurement'] = 'measured' if record['font_runs'] else 'no_resolved_runs'
-                except Exception:
-                    record['font_measurement'] = 'unavailable'
-            if float(text.BoundHeight) > available + 2:
-                issues.append({'slide': slide, 'shape_id': shape.Id, 'kind': 'possible_text_overflow', 'text_height': float(text.BoundHeight), 'available_height': available})
-            if float(text.BoundWidth) > float(shape.Width)-float(frame.MarginLeft)-float(frame.MarginRight)+2:
-                issues.append({'slide':slide,'shape_id':shape.Id,'kind':'possible_text_overflow','text_width':float(text.BoundWidth)})
+        location = {'slide': slide, 'shape_id': shape.Id}
         if shape.HasTable:
-            for row in range(1, shape.Table.Rows.Count + 1):
-                for col in range(1, shape.Table.Columns.Count + 1):
-                    # Table cell IDs are not slide shape IDs; keep their existing warnings separate.
-                    inspect_shape(shape.Table.Cell(row, col).Shape, slide, issues)
+            cells = []
+            if record is not None:
+                record['table_cells'] = cells
+            table = shape.Table
+            for row in range(1, table.Rows.Count + 1):
+                for col in range(1, table.Columns.Count + 1):
+                    cell_location = dict(location, row=row, col=col)
+                    cell = dict(row=row, col=col, text_bounds_status='no_text')
+                    cells.append(cell)
+                    try:
+                        # A PowerPoint cell exposes text and size, but has no slide shape ID.
+                        inspect_text_bounds(table.Cell(row, col).Shape, cell_location, issues, cell)
+                    except Exception as exc:
+                        cell.update(text_bounds_status='unavailable', detail=str(exc))
+                        issues.append(dict(cell_location, kind='inspection_unavailable', detail=str(exc)))
+        else:
+            inspect_text_bounds(shape, location, issues, record)
     except Exception as exc:
         if record is not None:
             record['text_bounds_status']='unavailable'; record['detail']=str(exc)

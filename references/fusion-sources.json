@@ -261,5 +261,28 @@
     ],
     "code_copied": false,
     "runtime_installed": false
+  },
+  "outline_and_research_planning": {
+    "sources": [
+      {
+        "url": "https://github.com/hugohe3/ppt-master/blob/5e8856be0da8e6bc85c4aa28acc614478f7b7137/skills/ppt-master/references/plan-core.md",
+        "sections": ["Communication Contract", "Content", "Roster and Rhythm"]
+      },
+      {
+        "url": "https://github.com/LearnPrompt/humanize-ppt/blob/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/SKILL.md",
+        "sections": ["Recommended OPC workflow, O"],
+        "schema": "https://github.com/LearnPrompt/humanize-ppt/blob/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/contracts/ast-outline.schema.md"
+      },
+      {
+        "skill": "scientific-slides",
+        "reference": "SKILL.md, Integration with Other Skills, Research Lookup"
+      },
+      {
+        "url": "https://github.com/dminghao12-dotcom/bluewhite-ppt-skills/blob/50ebd9584e261081dc7ac2e35eaa0a9bf4e46a30/research-ppt-skill/references/outline.md",
+        "sections": ["一、发给网页端 GPT 的提示词", "二、大纲表示例", "三、agent 拿到大纲后的检查与编排"]
+      }
+    ],
+    "code_copied": false,
+    "runtime_installed": false
   }
 }

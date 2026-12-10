@@ -82,6 +82,18 @@ class SemanticRecommendationTests(unittest.TestCase):
         w.write_json(path, board)
         return path, board
 
+    def test_number_prefix_does_not_consume_title_capacity(self):
+        slide = w.analyze(self.source)['slides'][0]
+        slide['slots'][:0] = [
+            {'slot_id': 's01_sh900', 'role': 'title_candidate', 'text': '3.1',
+             'geometry': {'width': 65, 'height': 60}, 'text_metrics': {'font_size_px': 44}},
+            {'slot_id': 's01_sh901', 'role': 'title_candidate', 'text': '',
+             'geometry': {'width': 2, 'height': 60}},
+        ]
+        candidate = recommend.score_slide(self.message, slide)
+        self.assertTrue(candidate['estimated_fit'], candidate['issues'])
+        self.assertTrue(candidate['title_slot'].endswith('_sh' + self.ids['title']))
+
     def test_primary_image_ratio_and_composite_text_capacity(self):
         slide = w.read_json(self.analysis)['slides'][0]
         from copy import deepcopy

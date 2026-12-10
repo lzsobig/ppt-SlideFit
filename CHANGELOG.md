@@ -1,5 +1,18 @@
 # 更新记录
 
+## 2026-12-08 — 跨模板资产检索、联系表预览与自动主题适配
+
+- 新增 `scripts/asset_finder.py` 与 `workbench.py find-assets`：毫秒级扫描 20 套主模板与 13 套供体库，支持 `±item_tolerance` 容差匹配、联系表拼图（`--contact-sheet`）及一键输出带 `auto_theme_adapt` 的 `import_hint`。
+- 升级 `layout.place_component`、`import_objects.py` 与 `delivery.read_import`：支持跨模板组件 `0.75–1.15` 安全等比缩放（`scale`）与 `auto_theme_adapt`（自动提取目标模板主题色与字体并按色相簇映射供体高饱和色，保留明暗层次）。
+- 升级 `page_selection.py`：`recommend --pool` 发现缺口页或连续重复构图时自动生成 `donor_hints` 指向 `find-assets` 跨库检索。
+
+## 2026-12-07 — 前置适配、自动微修与审美门禁升级
+
+- 新增 `scripts/preflight.py` 与 `workbench.py preflight` / `apply --preflight`：在写入 PPTX 前校验每槽位字数容量（含 `safe_char_budget`）、溯源字样/占位词/旧词残留、图片白边与竖图进宽框风险，支持 `--auto-trim-dir` 自动去白边。
+- 新增 `scripts/auto_polish.py` 与 `workbench.py auto-polish`：基于原生 XML 与 `delivery.json` 几何报告执行受控微修（东亚避头尾、收紧正文宽字距、可读字号下限内的等比缩放），超限项记入 `skipped_manual_required` 而不牺牲可读性。
+- 升级 `scripts/delivery.py` 与 `workbench.py deliver --aesthetic-gate`：将 `deck_audit` 摘要与逐页告警合入 `delivery.json` 与 `visual-review-tasks.json`，支持一键开启全量审美与留白阻断门禁。
+- 新增 `references/visual-critic.md`：沉淀 3 页样板先行校准流程与独立上下文视觉挑刺协议，并在保留全部原有能力的前提下接入 `SKILL.md`。
+
 ## 2026-12-06 — 融合科研高密度引擎、文献精读与中文避头尾修复
 
 - 融合 MIT 许可的 16 页型高密度科研引擎（`scripts/research_deck/`，剥离第三方校徽），支持 `workbench.py build-research-deck` 直出原生可编辑科研稿，并沉淀 20 页蓝白科研母版入本地库。

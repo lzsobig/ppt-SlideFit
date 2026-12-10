@@ -7,8 +7,9 @@ import components as atlas
 import registry as reg
 import workbench as w
 from component_style import compatibility, explicit_style
-from import_objects import check_inheritance, explicit_native_component, physical_number
+from import_objects import check_inheritance, explicit_native_component, materialize_styles, physical_number
 from layout import place_component, placement_region
+from native_table import freeze_style_id, table_element
 from recommend import KINDS, composition_pattern, load_primary, page_priority, page_role_issue, score_slide
 
 
@@ -170,44 +171,85 @@ def component_matches(request, entries, target):
     candidates, excluded = [], []
     if type(request.get('allow_explicit_native', False)) is not bool:
         raise ValueError('allow_explicit_native must be a boolean')
+    materialize = request.get('materialize_options')
+    if materialize is not None and (not request.get('allow_explicit_native') or not isinstance(materialize, dict)
+                                    or set(materialize) - {'latin_font', 'ea_font', 'cs_font', 'default_text_rgb'}):
+        raise ValueError('materialize_options requires allow_explicit_native and supported theme options')
+    grid = request.get('table_grid')
+    if grid is not None and (not isinstance(grid, list) or len(grid) != 2
+                             or any(type(n) is not int or n < 1 for n in grid)):
+        raise ValueError('table_grid must be [rows, columns]')
+    table_layout = request.get('table_layout', {})
+    if not isinstance(table_layout, dict) or set(table_layout) - {'column_widths_emu', 'row_heights_emu'}:
+        raise ValueError('Invalid table_layout')
+    for field, axis in (('column_widths_emu', 1), ('row_heights_emu', 0)):
+        if field in table_layout:
+            values = table_layout[field]
+            if (grid is None or not isinstance(values, list) or len(values) != grid[axis]
+                    or any(type(v) is not int or v < 1 for v in values)):
+                raise ValueError(f'{field} needs one positive EMU size per grid entry')
+    allow_scale = bool(request.get('allow_scale', False))
+    tolerance = int(request.get('item_tolerance', 0))
     for ident, entry in sorted(entries.items(), key=lambda kv: (kv[0] != target, kv[0])):
+        if entry.get('archived') and ident != target:
+            continue
         donor = entry['loaded']
-        records = reg.search_records(donor, '', shape, count, None)
+        records = []
+        for delta in range(-tolerance, tolerance + 1):
+            if count + delta >= 1:
+                records.extend(reg.search_records(donor, '', shape, count + delta, None))
         if not records:
             continue
         donor_data, donor_refs = (package, refs) if ident == target else (w.entries(donor['source']), w.refs(donor['source']))
         for record in records:
             page = record['source_slide']
-            if ident == target and page == dest:
+            if record.get('table_grid') != grid or ident == target and page == dest:
                 continue
             srcpart = donor_refs[page - 1].part_name
             slots = [s for s in record['slots'] if not s['static']]
             available = [s['role'] for s in slots]
             policy = 'inheritance'
             style = None
+            resolved_options = {}
+            via_import = ident != target or grid is not None
             try:
                 if any(roles.count(role) > available.count(role) for role in set(roles)):
                     raise ValueError('missing_editable_slot_roles')
-                box = place_component(record, region, protected)
-                if ident == target:
+                geometry = dict(record['box_emu'])
+                for field, key in (('column_widths_emu', 'width'), ('row_heights_emu', 'height')):
+                    if field in table_layout:
+                        geometry[key] = sum(table_layout[field])
+                box = place_component(dict(record, box_emu=geometry), region, protected, allow_scale=allow_scale)
+                if not via_import:
                     if inheritance_signature(package, dest_ref.part_name) != inheritance_signature(donor_data, srcpart):
                         raise ValueError('incompatible_theme_inheritance')
                 else:
-                    physical_number(srcpart)
-                    physical_number(dest_ref.part_name)
                     root = w.xml(donor_data[srcpart])
                     node = w.target_object(root, record, page)
+                    dependencies = any(key.startswith(f'{{{w.R}}}') for n in node.iter() for key in n.attrib)
+                    if grid:
+                        table = table_element(node)
+                        if table is None or dependencies:
+                            raise ValueError('unsupported_table_structure')
                     if request.get('allow_explicit_native'):
                         try:
                             check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
                         except ValueError:
+                            if materialize is not None:
+                                materialize_styles(donor_data, srcpart, node, materialize)
+                                resolved_options = dict(materialize_styles=True, **materialize)
                             explicit_native_component(package, donor_data, node)
                             policy = 'explicit_native'
                     else:
                         check_inheritance(package, dest_ref.part_name, donor_data, srcpart)
+                    if grid:
+                        freeze_style_id(table, package, donor_data, explicit_native=policy == 'explicit_native')
                     names = node.xpath('./*/p:cNvPr/@name', namespaces=w.NS)
-                    if len(names) != 1 or len(root.xpath('//p:cNvPr[@name=$name]', namespaces=w.NS, name=names[0])) != 1:
-                        raise ValueError('donor_shape_name_not_unique')
+                    if dependencies:
+                        physical_number(srcpart)
+                        physical_number(dest_ref.part_name)
+                        if len(names) != 1 or len(root.xpath('//p:cNvPr[@name=$name]', namespaces=w.NS, name=names[0])) != 1:
+                            raise ValueError('donor_shape_name_not_unique')
                     if any(s['kind'] != 'text' or policy != 'explicit_native' and s['shape_id'] != record['shape_id'] for s in slots):
                         raise ValueError('registered_cross_template_import_supports_top_level_text_slots_only')
                     donor_style = explicit_style(node)
@@ -220,10 +262,12 @@ def component_matches(request, entries, target):
                 continue
             position = {k: box[k] for k in ('x', 'y')}
             crop = record['preview'].replace('\\', '/') if record['preview'] else None
-            hint = (dict(component_id=record['component_id'], position_emu=position) if ident == target else
+            hint = (dict(component_id=record['component_id'], position_emu=position) if not via_import else
                     dict(from_pptx=str(donor['source']), source_sha256=ident, source_slide=page,
                          shape_id=record['shape_id'], destination_slide=dest, position_emu=position,
                          protect_shape_ids=ids, purpose=request['purpose'], style_policy=policy,
+                         **({'scale': box['scale']} if 'scale' in box else {}),
+                         **resolved_options, **({'table': table_layout} if grid else {}),
                          registered_component=dict(library=str(donor['entry'].parent.parent),
                                                    component_id=record['component_id'],
                                                    revision=donor['revision'],
@@ -232,6 +276,7 @@ def component_matches(request, entries, target):
                                    component_id=record['component_id'], name=record['name'], source_slide=page,
                                    scope='same_template' if ident == target else 'compatible_import',
                                    selection_fit=component_fit(record, terms, box, preferred),
+                                   **({'table_grid': grid} if grid else {}),
                                    cross_template_allowed=ident != target,
                                    compatibility_review=['Check rendered type, paint, stroke and relationship to the target evidence'],
                                    **({'style_compatibility': style} if style else {}),

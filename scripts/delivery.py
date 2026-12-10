@@ -1,6 +1,7 @@
 """One delivery gate, with separate machine and visual evidence."""
 import copy
 import hashlib
+from collections import Counter
 from pathlib import Path
 
 import native_review as native
@@ -91,8 +92,8 @@ def read_reflow(source, template, plan, hashes, stale_terms):
 
 
 def read_import(source, plan, plan_path, hashes, stale_terms):
-    from component_style import FILL_RGB
-    from import_objects import apply_fill_colors, import_text, visual_signature
+    from component_style import FILL_RGB, explicit_style
+    from import_objects import apply_fill_colors, apply_shape_styles, import_text, materialize_styles, scale_imported_node, visual_signature
 
     receipt_path = source.with_suffix('.imports.json')
     receipt = w.read_json(receipt_path) if receipt_path.is_file() else {}
@@ -121,17 +122,39 @@ def read_import(source, plan, plan_path, hashes, stale_terms):
         if len(matches) != 1:
             issues.append({'kind': 'imported_object_missing', 'slide': slide})
             continue
-        donor_root = w.xml(w.entries(donor)[w.refs(donor)[origin - 1].part_name])
+        donor_entries = w.entries(donor)
+        donor_srcpart = w.refs(donor)[origin - 1].part_name
+        donor_root = w.xml(donor_entries[donor_srcpart])
         native_object = copy.deepcopy(w.target_object(donor_root, item, origin))
-        import_text(native_object, item, origin, donor)
+        replay_item = dict(item)
+        if replay_item.get('auto_theme_adapt'):
+            from asset_finder import compute_accent_color_map, extract_target_theme
+
+            target_theme = extract_target_theme(source)
+            replay_item.setdefault('materialize_styles', True)
+            replay_item.setdefault('latin_font', target_theme['latin_font'])
+            replay_item.setdefault('ea_font', target_theme['ea_font'])
+            replay_item.setdefault('cs_font', target_theme['latin_font'])
+        if replay_item.get('materialize_styles'):
+            materialize_styles(donor_entries, donor_srcpart, native_object, replay_item)
+        if replay_item.get('shape_styles'):
+            apply_shape_styles(native_object, replay_item)
+        if replay_item.get('auto_theme_adapt') and 'fill_colors' not in replay_item:
+            donor_fills = explicit_style(native_object).get('fill_rgb', [])
+            auto_map = compute_accent_color_map(donor_fills, target_theme['accent_colors'])
+            if auto_map:
+                replay_item['fill_colors'] = auto_map
+        if 'scale' in replay_item:
+            scale_imported_node(native_object, replay_item['scale'])
+        import_text(native_object, replay_item, origin, donor)
         if native_object.xpath('.//a:t/text()', namespaces=w.NS) != matches[0].xpath('.//a:t/text()', namespaces=w.NS):
             issues.append({'kind': 'imported_text_mismatch', 'slide': slide})
-        apply_fill_colors(native_object, item)
-        if item.get('style_policy') == 'explicit_native':
-            w.translate_object(native_object, package, item['position_emu'])
+        apply_fill_colors(native_object, replay_item)
+        if replay_item.get('style_policy') == 'explicit_native':
+            w.translate_object(native_object, package, replay_item['position_emu'])
             if visual_signature(native_object) != visual_signature(matches[0]):
                 issues.append({'kind': 'imported_explicit_geometry_or_style_mismatch', 'slide': slide})
-        elif item.get('fill_colors'):
+        elif replay_item.get('fill_colors'):
             expected = [color.get('val') for color in native_object.xpath(FILL_RGB, namespaces=w.NS)]
             actual = [color.get('val') for color in matches[0].xpath(FILL_RGB, namespaces=w.NS)]
             if expected != actual:
@@ -170,7 +193,9 @@ def verify_figure_inputs(source, observations, manifest, plan, plan_dir):
 
 def assess(source, template, plan_path, output_dir, *, previews=None, observations=None, slides=None,
            stale_terms=(), check_only=False, brief=None, evidence=None, design_brief=None, research_observations=None,
-           strict_whitespace=False):
+           strict_whitespace=False, aesthetic_gate=False):
+    if aesthetic_gate:
+        strict_whitespace = True
     source, template, plan_path, output = (Path(path).resolve() for path in (source, template, plan_path, output_dir))
     protected = {Path(path).resolve() for path in (
         source, template, plan_path, observations, brief, evidence, design_brief, research_observations) if path}
@@ -244,6 +269,30 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
 
     errors = [e for e in (readback or {}).get('errors', []) if e.get('status') == 'unaccounted_template_object']
     tasks, geometry, visual, research = [], None, None, None
+    deck_audit_report, scoped_audit = None, []
+    if package['passed']:
+        from deck_audit import audit as run_deck_audit
+
+        deck_audit_report = run_deck_audit(source, academic=(profile in {'research', 'defense'}))
+        scoped_audit = [row for row in deck_audit_report['findings']
+                        if row.get('slide') is None or row.get('slide') in selection]
+        if aesthetic_gate:
+            blocking_kinds = {
+                'potential_text_overflow', 'potential_text_width_overflow',
+                'potential_sibling_overlap', 'sparse_two_image_layout', 'low_density_single_point',
+            }
+            aesthetic_errors = [row for row in scoped_audit if row.get('kind') in blocking_kinds]
+            if aesthetic_errors:
+                errors.extend(aesthetic_errors)
+                states['aesthetic_audit'] = 'fail'
+            else:
+                states['aesthetic_audit'] = 'pass'
+    surface_kinds = {
+        'potential_text_overflow', 'potential_text_width_overflow', 'potential_sibling_overlap',
+        'repeated_card_layout', 'sparse_two_image_layout', 'low_resolution_image',
+        'aspect_ratio_distortion', 'anchor_drift', 'low_density_single_point',
+        'two_large_figures_without_quantitative_reading',
+    }
     if all(states[key] == 'pass' for key in ('structure', 'content', 'object_fidelity')):
         if not report_path.is_file() and not previews and not check_only:
             try:
@@ -287,7 +336,9 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
                                                                        'small_text_candidates')
                                                   for issue in geometry[field] if issue['slide'] == i],
                             'occupancy_warnings': [issue for field in ('occupancy_findings', 'whitespace_candidates')
-                                                   for issue in geometry[field] if issue['slide'] == i]}
+                                                   for issue in geometry[field] if issue['slide'] == i],
+                            'audit_warnings': [row for row in scoped_audit
+                                               if row.get('slide') == i and row.get('kind') in surface_kinds]}
                     tasks.append(task)
                 w.write_json(output / 'visual-review-tasks.json', {**expected, 'pages': tasks,
                              'required_checks': list(design.REVIEW_CHECKS),
@@ -345,7 +396,11 @@ def assess(source, template, plan_path, output_dir, *, previews=None, observatio
               'fidelity_receipt': str(receipt_path) if fidelity and receipt_path is not None else None,
               'render_report': str(report_path) if states['render'] == 'pass' else None,
               'geometry': geometry, 'visual_review': visual, 'editability': editability(source) if package['passed'] else None,
-              'profile_audit': profile_check, 'research_review': research, 'errors': errors,
+              'profile_audit': profile_check, 'research_review': research,
+              'deck_audit': ({'summary': {'total': len(scoped_audit),
+                                          'by_kind': dict(Counter(row['kind'] for row in scoped_audit))},
+                              'findings': scoped_audit} if deck_audit_report is not None else None),
+              'errors': errors,
               'limits': 'Visual conclusions depend on recorded human or model inspection. Static PowerPoint export does not test playback.'}
     w.write_json(output / 'delivery.json', result)
     return result

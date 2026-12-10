@@ -116,7 +116,31 @@ def outline_findings(messages, choices):
     return findings
 
 
-def plan_outline(messages, shortlists):
+def donor_hints_for_outline(messages, findings, profile=None):
+    """Suggest cross-template find-assets queries for gap or repeated-layout slides."""
+    hints = []
+    seen = set()
+    prof = profile or 'general'
+    for f in findings:
+        if f.get('kind') not in {'no_fitting_page', 'review_repeated_layout'}:
+            continue
+        for slide_idx in f.get('slides', []):
+            if slide_idx in seen or not 1 <= slide_idx <= len(messages):
+                continue
+            seen.add(slide_idx)
+            msg = messages[slide_idx - 1]
+            query_terms = [t for t in (msg.get('page_use'), msg.get('kind'), msg.get('title')) if isinstance(t, str) and t.strip()]
+            query = ' '.join(query_terms[:2])
+            hints.append({
+                'slide': slide_idx,
+                'message_id': msg.get('id'),
+                'reason': f['kind'],
+                'suggested_command': f'python scripts/workbench.py find-assets --query "{query}" --profile {prof} --donor-only --contact-sheet validation/donor-sheet-s{slide_idx:02d}.png',
+            })
+    return hints
+
+
+def plan_outline(messages, shortlists, profile=None):
     baseline = [next((c for c in candidates if c['estimated_fit']), None) for candidates in shortlists]
     planned = sequence(messages, shortlists)
     rows = []
@@ -129,8 +153,10 @@ def plan_outline(messages, shortlists):
                                 'independent_page_has_wrong_role' if old and page_role_issue(message, old) else
                                 'stronger_semantic_fit' if old and tier(new) > tier(old) else
                                 'higher_fit_or_less_repetition')})
+    findings = outline_findings(messages, planned)
     return {'pages': rows, 'baseline_findings': outline_findings(messages, baseline),
-            'findings': outline_findings(messages, planned), 'automatic_selection': False}
+            'findings': findings, 'donor_hints': donor_hints_for_outline(messages, findings, profile),
+            'automatic_selection': False}
 
 
 def base_outline(analysis, brief, page_catalog=None):
@@ -226,7 +252,7 @@ def pool(analysis, brief, *, page_catalog=None, library=None, template_ids=(), t
 
     alternatives = []
     for ident, shortlists in groups.items():
-        outline = plan_outline(messages, shortlists)
+        outline = plan_outline(messages, shortlists, profile=profile)
         covered = [p for p in outline['pages'] if p['proposed'] is not None]
         reviewed = sum(bool(p['proposed'].get('template_semantics')) for p in covered)
         matches = sum(any(tier(p['proposed'])) for p in covered)

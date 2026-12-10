@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 import workbench as w
 from import_objects import inheritance_signature
+from native_table import table_element
 from template_fill_pptx.checker import _visual_width
 
 CONTENT_SHAPES = {'parallel_points', 'comparison', 'sequence', 'single_metric',
@@ -19,7 +20,7 @@ CONTENT_SHAPES = {'parallel_points', 'comparison', 'sequence', 'single_metric',
 
 
 def bounding_box(node):
-    xfs = node.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm', namespaces=w.NS)
+    xfs = node.xpath('./p:spPr/a:xfrm|./p:grpSpPr/a:xfrm|./p:xfrm', namespaces=w.NS)
     if len(xfs) != 1:
         return None
     off = xfs[0].find(f'{{{w.A}}}off'); ext = xfs[0].find(f'{{{w.A}}}ext')
@@ -79,9 +80,16 @@ def build(source, output, previews=None, annotation_path=None):
                 continue
             ident = nv[0].get('id'); cid = f's{index:02d}_sh{ident}'
             box = bounding_box(node); reasons = w.borrow_reasons(root, node, package, ref.part_name)
+            table = table_element(node)
+            grid = None
+            if table is not None:
+                reasons = [reason for reason in reasons if reason != 'unsupported_object_type']
+                grid = [len(table.findall('a:tr', w.NS)), len(table.findall('a:tblGrid/a:gridCol', w.NS))]
+                if not all(grid) or any(key.startswith(f'{{{w.R}}}') for n in table.iter() for key in n.attrib):
+                    reasons.append('unsupported_table_structure')
             if box is None or box['width'] <= 0 or box['height'] <= 0:
                 reasons.append('missing_or_invalid_geometry')
-            if node.xpath('./p:spPr/a:xfrm/@rot|./p:grpSpPr/a:xfrm/@rot', namespaces=w.NS):
+            if node.xpath('./p:spPr/a:xfrm/@rot|./p:grpSpPr/a:xfrm/@rot|./p:xfrm/@rot', namespaces=w.NS):
                 reasons.append('rotated_preview_or_placement_needs_manual_handling')
             if box and (box['x'] < 0 or box['y'] < 0 or box['x'] + box['width'] > canvas['width'] or box['y'] + box['height'] > canvas['height']):
                 reasons.append('component_extends_outside_page')
@@ -127,6 +135,8 @@ def build(source, output, previews=None, annotation_path=None):
                     'text_slots': slots, 'image_slots': image_slots, 'picture_count': len(image_slots),
                     'borrow_candidate': not reasons, 'limits': reasons,
                     'semantic_review': 'not_labeled', 'preview': None}
+            if grid:
+                item['table_grid'] = grid
             if cid in annotations:
                 item['semantics'] = annotations[cid]; item['semantic_review'] = 'model_or_human_annotated'
                 found.add(cid)
@@ -197,7 +207,7 @@ def query(catalog_path, request_path, output):
     demand = sum(_visual_width(t) for t in texts)
     candidates = []
     for item in catalog['components']:
-        if not item['borrow_candidate'] or item['source_slide'] == destination:
+        if not item['borrow_candidate'] or 'table_grid' in item or item['source_slide'] == destination:
             continue
         if inheritance_signature(data, refs[item['source_slide'] - 1].part_name) != dest_sig:
             continue
