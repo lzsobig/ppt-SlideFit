@@ -44,7 +44,7 @@ def tier(candidate):
 
 def group(candidate):
     semantics = candidate.get('template_semantics') or {}
-    label = semantics.get('layout_group') or semantics.get('pattern')
+    label = semantics.get('visual_family') or semantics.get('layout_group') or semantics.get('pattern')
     if label:
         return ' '.join(label.split()).casefold()
     return f"unreviewed:{candidate['source_sha256']}:{candidate['source_slide']}"
@@ -54,9 +54,17 @@ def eligible_pages(message, candidates):
     return [c for c in candidates if c['estimated_fit'] and not page_role_issue(message, c)]
 
 
+def body_group(message, candidate):
+    if (candidate and message['kind'] not in ('cover', 'section')
+            and message.get('role') not in ('cover', 'closing', 'appendix')):
+        return group(candidate)
+    return None
+
+
 def sequence(messages, shortlists):
-    """Choose from equally suitable semantic tiers and penalize prolonged repetition."""
+    """Choose from equally suitable semantic tiers and limit repeated body layouts."""
     states = {(None, 0): (0., [])}
+    ranked_options = []
     for message, candidates in zip(messages, shortlists):
         eligible = sorted(eligible_pages(message, candidates), key=lambda c: page_priority(message, c))
         if eligible:
@@ -65,25 +73,38 @@ def sequence(messages, shortlists):
             best = tier(eligible[0])
             eligible = [c for c in eligible if tier(c) == best]
         options = eligible or [None]
+        ranked_options.append(options)
         following = {}
         for (previous, run), (cost, path) in states.items():
             for rank, candidate in enumerate(options):
-                marker = (group(candidate) if candidate and message['kind'] not in ('cover', 'section')
-                          and message.get('role') not in ('cover', 'closing', 'appendix') else None)
+                marker = body_group(message, candidate)
                 length = min(run + 1, 3) if marker and marker == previous else int(marker is not None)
-                series = message.get('compare_series')
-                repeat_cost = 0 if series and len(path) >= 2 and all(
-                    m.get('compare_series') == series for m in messages[len(path) - 2:len(path)]) else 3
-                new = (cost + rank * .4 + (repeat_cost if length == 3 else 0), [*path, candidate])
+                new = (cost + rank * .4 + (3 if length == 3 else 0), [*path, candidate])
                 key = marker, length
                 if key not in following or new[0] < following[key][0]:
                     following[key] = new
         states = following
-    return min(states.values(), key=lambda result: result[0])[1]
+    choices = min(states.values(), key=lambda result: result[0])[1]
+    counts = {}
+    for message, candidate in zip(messages, choices):
+        marker = body_group(message, candidate)
+        counts[marker] = counts.get(marker, 0) + 1
+    for i, (message, candidate, options) in enumerate(zip(messages, choices, ranked_options)):
+        marker = body_group(message, candidate)
+        if marker is None or counts[marker] <= 2:
+            continue
+        for alternate in options:
+            other = body_group(message, alternate)
+            if other is not None and counts.get(other, 0) < 2:
+                choices[i] = alternate
+                counts[marker] -= 1
+                counts[other] = counts.get(other, 0) + 1
+                break
+    return choices
 
 
 def outline_findings(messages, choices):
-    runs, findings = [], []
+    groups, findings = {}, []
     for i, (message, candidate) in enumerate(zip(messages, choices), 1):
         if candidate is None:
             findings.append({'kind': 'no_fitting_page', 'slides': [i]})
@@ -100,14 +121,10 @@ def outline_findings(messages, choices):
             narrative = old.get('narrative')
             if isinstance(narrative, dict) and not str(narrative.get('transition') or '').strip():
                 findings.append({'kind': 'missing_transition', 'slides': [i - 1, i]})
-        marker = (group(candidate) if candidate and message['kind'] not in ('cover', 'section')
-                  and message.get('role') not in ('cover', 'closing', 'appendix') else None)
-        if marker is None or not runs or runs[-1][0] != marker or runs[-1][1][-1] != i - 1:
-            if marker:
-                runs.append((marker, [i]))
-        else:
-            runs[-1][1].append(i)
-    for marker, pages in runs:
+        marker = body_group(message, candidate)
+        if marker is not None:
+            groups.setdefault(marker, []).append(i)
+    for marker, pages in groups.items():
         if len(pages) < 3:
             continue
         series_ids = [messages[i - 1].get('compare_series') for i in pages]

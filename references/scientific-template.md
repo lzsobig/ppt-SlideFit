@@ -10,7 +10,7 @@
 
 ## 科研调研与证据梳理
 
-直接读本机 `scientific-slides/SKILL.md` 的 Integration with Other Skills 中 Research Lookup 原文来做科研调研，再用 [蓝白科研 Skill · outline.md 原文](https://raw.githubusercontent.com/dminghao12-dotcom/bluewhite-ppt-skills/50ebd9584e261081dc7ac2e35eaa0a9bf4e46a30/research-ppt-skill/references/outline.md) 第一至第三节的原始提示词及表格来列大纲。用当前会话读取用户材料并执行提示词。用户给定模板时，页型候选从该模板的实际原页取得，由 SlideFit 完成选页和原生填充。
+直接读 [Scientific Slides · Research Lookup 原文章节](upstream-planning/scientific-slides-research-lookup.md) 来做科研调研，再用随安装提供的 [蓝白科研 Skill · outline.md 原文](upstream-planning/bluewhite-research-outline.md) 第一至第三节的原始提示词及表格来列大纲。用当前会话读取用户材料并执行提示词。用户给定模板时，页型候选从该模板的实际原页取得，由 SlideFit 完成选页和原生填充。
 
 用已有 `evidence-manifest.json` 和逐页 `evidence_basis` 对应关键结论及证据。每组定量比较核对指标、对象、单位、样本量、数据划分、对照基准和适用条件；原研究结果、本任务的核算或解释、外部文献分别写清。只在比较口径相容时直接对照数值。有更贴切的证据或发现口径有冲突时，改标题、页序或比较方式。
 

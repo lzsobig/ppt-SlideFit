@@ -7,11 +7,11 @@ python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json 
 python scripts/workbench.py deliver exports/filled.pptx --template sources/template.pptx --plan analysis/fill-plan.json -o validation/delivery
 ```
 
-第一次检查核对来源、对象保真、计划内容和旧占位符，并实际用 PowerPoint 渲染。对照 `visual-review-tasks.json` 打开每张 PNG。复制任务文件，逐页填写 `planned_takeaway` 对应的画面观察 `note`、`page_kind`、内容页的 `layout_group`、`density` 和 `two_half_images`，以及 `required_checks` 所列的布尔项 `checks`。有几何提示的页说明实际观察，并记录 `geometry_reviewed: true`。保留文件顶部的哈希，用 `--observations` 重跑同一命令。连续同构仅在所有相关页都有同一个具体 `series_rationale` 且信息量合适时通过。
+第一次检查核对来源、对象保真、计划内容和旧占位符，并实际用 PowerPoint 渲染。对照 `visual-review-tasks.json` 打开每张 PNG。复制任务文件，逐页填写 `planned_takeaway` 对应的画面观察 `note`、`page_kind`、内容页的 `layout_group`、`density` 和 `two_half_images`，以及 `required_checks` 所列的布尔项 `checks`。有几何提示的页说明实际观察，并记录 `geometry_reviewed: true`。保留文件顶部的哈希，用 `--observations` 重跑同一命令。整稿按实质正文构图累计，同一构图最多两页，跨章节也累计。
 
 - 交付通过需要结构、内容、对象保真、PowerPoint 渲染和逐页视觉观察全部通过。`--stale-term` 可重复传递须清除的内容。`--check-only` 只用已有证据，`--previews` 指定匹配成稿的现有渲染。
 - 科研整稿还要传 `--research-observations`。已编译 storyboard 内的材料合同自动读取，也可显式给 `--brief`、`--design`、`--evidence`。填充计划的每张曲线、子图或共用图例绑定其实际使用资产的证据 ID 和哈希。图边、图例、坐标单位和投影尺寸的记录方式见 [科研成稿绑定验收](#科研成稿绑定验收)。
-- 5 页及以上的整稿还要为每张正文记录 `contribution`、至少两项具体的 `content_units` 和推荐列表中的 `visual_family`。主图的读法和由它支持的解释可以是两项内容。对小字候选要按放映尺寸核实，`small_text_review` 写明对象和处理结果。
+- 5 页及以上的整稿还要为每张正文记录 `contribution`、至少两项具体的 `content_units` 和推荐列表中的 `visual_family`。主图的读法和由它支持的解释可以是两项内容。低于 20 pt 的正文候选会提示 `below_projection_text_target`。按放映尺寸核实，在 `small_text_review` 写明对象和处理结果，读得清可以保留。
 - `--slides 5,8` 用于普通快速替换、局部试排或组件调入。要求覆盖计划中的所有改动。reflow 会按原生编辑重放并逐部件核对，导入计划核对供体、目标、组件文字与适用的样式证据。
 - `delivery.json` 给出失败阶段、定位及按对象列出的原生操作能力。独立图片可替换，原生图表及其内嵌数据簿单独记录。实际视觉记录和修复后成稿的哈希需一致。静态快照只支持放映画面检查。
 

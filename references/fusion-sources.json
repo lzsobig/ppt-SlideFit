@@ -266,19 +266,30 @@
     "sources": [
       {
         "url": "https://github.com/hugohe3/ppt-master/blob/5e8856be0da8e6bc85c4aa28acc614478f7b7137/skills/ppt-master/references/plan-core.md",
+        "local_file": "upstream-planning/ppt-master-plan-core.md",
+        "sha256": "50e623b83de90cfd3f860496e8a9a0b289f8f3aeb1546152c61df37a84d64c8a",
         "sections": ["Communication Contract", "Content", "Roster and Rhythm"]
       },
       {
         "url": "https://github.com/LearnPrompt/humanize-ppt/blob/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/SKILL.md",
+        "local_file": "upstream-planning/humanize-ppt-SKILL.md",
+        "sha256": "b32c5c7865c6e692b3d39436306b08b9f263522a563f17b70ef9f651ab60fa04",
         "sections": ["Recommended OPC workflow, O"],
-        "schema": "https://github.com/LearnPrompt/humanize-ppt/blob/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/contracts/ast-outline.schema.md"
+        "schema": "https://github.com/LearnPrompt/humanize-ppt/blob/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/contracts/ast-outline.schema.md",
+        "schema_local_file": "upstream-planning/humanize-ppt-ast-outline.md",
+        "schema_sha256": "e57b67b4c6a89dac8bba12a528b7a61ae334bebd9298db37a564071468ba26d3"
       },
       {
         "skill": "scientific-slides",
-        "reference": "SKILL.md, Integration with Other Skills, Research Lookup"
+        "reference": "SKILL.md, Integration with Other Skills, Research Lookup",
+        "url": "https://github.com/K-Dense-AI/scientific-agent-skills/blob/f7a50ed2956fb45e32bd44cc5c713d4f0ac99f93/skills/scientific-slides/SKILL.md#integration-with-other-skills",
+        "local_file": "upstream-planning/scientific-slides-research-lookup.md",
+        "sha256": "603a1eeb8a8c0b5c4d7e7cd1561ba1d26ca4b4a355a7b951f877dcce6d0da4fb"
       },
       {
         "url": "https://github.com/dminghao12-dotcom/bluewhite-ppt-skills/blob/50ebd9584e261081dc7ac2e35eaa0a9bf4e46a30/research-ppt-skill/references/outline.md",
+        "local_file": "upstream-planning/bluewhite-research-outline.md",
+        "sha256": "0a46dc416ada534e6d7662d6bdb1b021062483b89b3f7dd0ff3b1f204effca86",
         "sections": ["一、发给网页端 GPT 的提示词", "二、大纲表示例", "三、agent 拿到大纲后的检查与编排"]
       }
     ],

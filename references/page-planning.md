@@ -8,8 +8,10 @@
 
 通用整稿先读取并直接按以下原文章节规划，使用其中的大纲格式：
 
-- [PPT Master · Planning Core 原文](https://raw.githubusercontent.com/hugohe3/ppt-master/5e8856be0da8e6bc85c4aa28acc614478f7b7137/skills/ppt-master/references/plan-core.md) 的 Communication Contract、Content、Roster and Rhythm，按 Quick 路径处理已有目标与材料。
-- [Humanize PPT · SKILL 原文](https://raw.githubusercontent.com/LearnPrompt/humanize-ppt/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/SKILL.md) 的 Recommended OPC workflow 中 O 段，配合 [AST Outline Schema 原文](https://raw.githubusercontent.com/LearnPrompt/humanize-ppt/ff96752c04ce4902d9a714da9fb72db6c1fb4f4b/contracts/ast-outline.schema.md)。
+- [PPT Master · Planning Core 原文](upstream-planning/ppt-master-plan-core.md) 的 Communication Contract、Content、Roster and Rhythm，按 Quick 路径处理已有目标与材料。
+- [Humanize PPT · SKILL 原文](upstream-planning/humanize-ppt-SKILL.md) 的 Recommended OPC workflow 中 O 段，配合 [AST Outline Schema 原文](upstream-planning/humanize-ppt-ast-outline.md)。
+
+以上是随 Skill 安装的原文，版本和原文件哈希见 [上游记录](fusion-sources.json)。按对应章节直接执行。
 
 SlideFit 的通用稿偏好：和听众目标一起定**立意**，写成一句「这件事值得讲在哪，观众从具体的人或事情里会明白什么」。结尾如果只剩口号或复述，主动搜索一两个相关概念、关系或真实案例，找到能接回开场的具体含义后再定稿。通用稿按需要轻量查阅，画面默认省去出处、拍摄地和来源脚注。科研整稿走 [科研调研与证据梳理](scientific-template.md#科研调研与证据梳理)。
 
@@ -36,7 +38,7 @@ SlideFit 的通用稿偏好：和听众目标一起定**立意**，写成一句�
 | 原页已有合适的图文关系和容量 | 沿用整页，在原对象里填内容，检查正文、要点和主证据在实际画面中都读得清。 |
 | 原页成立，只缺一个有明确作用的部件 | 说清部件负责哪条证据或哪步讲述，再量留白、查槽位和保护对象。优先看同稿，同时允许选风格相近且更贴切的跨稿原生件。仅需调底色时映射目标稿颜色，实际渲染确认它有表达作用。 |
 | 需要反复缩字、主图明显变小，或颜色、字体和线条都要改 | 优先换能承载同一论点的原页或供体，再看相关薄页能否合并。 |
-| 原页已经讲清，或是局部修改授权之外的页或对象 | 直接保留。保持整稿节奏时可换原版式，有助于比较的同尺度对照可以保留相同构图。 |
+| 原页已经讲清，或是局部修改授权之外的页或对象 | 直接保留。整稿中，同一正文构图最多出现两页。同尺度对照可以共享图例、坐标范围或小组件。 |
 
 用现有 `selection_reason` 或组件的 `purpose` 记录原页和取舍。局部改稿按 [局部改稿的交付核对](verification.md#局部改稿的交付核对) 比较未改页的 PowerPoint 画面和改动页的对象。整稿填充核对受保护的原生部件，并由 [统一交付门禁](verification.md#统一交付门禁) 把实际渲染、对象与成稿哈希对应起来。
 
@@ -125,7 +127,7 @@ python scripts/workbench.py apply sources/template.pptx analysis/fill-plan.json 
 
 1. **按任务找模板**：优先用用户指定的模板；没指定且本地没有贴题的，就联网找免费的可编辑 PPTX。按主题和使用场景搜索，例如「长征纪念 主题团日 PPTX」，不要只搜「红色 PPT」。查看封面和关键内页，不把网页缩略图当作可编辑模板。
 2. **按内容挑原页**：下载后记下来源并检查原页。路线图要有足够大的图框和独立解读区，系列事件要有合适的流程页或图文页。颜色相近但用途不合的原页直接换掉，不靠缩字、缩图或把字压在图上凑。
-3. **先实渲再铺开**：用实际材料试做封面和代表性正文页；在 PowerPoint 的放映尺寸检查字号、对比度和图文遮挡。课堂正文从 20 磅起试，按 [放映字号](verification.md#放映字号) 结合整页效果微调。保留关键事实和必要解读，次要细节放讲稿备注。
+3. **先实渲再铺开**：用实际材料试做封面和代表性正文页；在 PowerPoint 的放映尺寸检查字号、对比度和图文遮挡。课程和日常汇报的正文从 20 磅起试，每页画面文字尽量控制在 150 字以内。保留关键事实和必要解读，次要细节放讲稿备注。按 [放映字号](verification.md#放映字号) 结合整页效果微调。
 
 陌生模板可直接进入选页，不必添加到注册表：
 
@@ -148,7 +150,7 @@ python scripts/workbench.py recommend analysis/library.json --brief analysis/con
 python scripts/workbench.py recommend analysis/library.json --brief analysis/content-brief.json --pool --template sources/secondary.pptx --components analysis/gaps.json -o analysis/pool.json
 ```
 
-`independent` 是各页独立取首个可承载候选，`proposed` 会比较全稿相邻页面，只在适配程度相同的候选中降低连续同构。缺少可承载页就保留缺口。`findings` 提示可能合页、转场或视觉重复，仍需查看原页与实际产物。`storyboard.py draft --plan-global` 可把方案附进草稿，最终版式仍需填写 `source_slide` 和选择理由。
+`independent` 是各页独立取首个可承载候选，`proposed` 在适配程度相同的候选中按全稿检查正文同构，尽量将每种构图控制在两页以内。缺少可承载页就保留缺口。`findings` 提示可能合页、转场或视觉重复，仍需查看原页与实际产物。`storyboard.py draft --plan-global` 可把方案附进草稿，最终版式仍需填写 `source_slide` 和选择理由。
 
 `--pool` 缺省读取现有注册库，可跟自定义目录。`--template-id` 或 `--template` 可重复，限定供候选的注册模板或新增本地 PPTX。未标注原页以结构候选列出，需打开原稿确认。每个全稿组合用一个原生底稿承载整体样式。对同一个讲述任务，可以同时比较完整页和组件方案。组件可以来自兼容的同稿或其他模板。`--components` 接收 [现有组件放置请求](registry.md#按内容检索整页和组件) 的数组，每项加 `message_id`。同一输出给出整页、不同模板的备选、可用组件、拒绝原因、兼容信息和来源哈希。
 

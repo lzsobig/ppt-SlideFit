@@ -65,7 +65,8 @@ def review_visual(observations, expected, tasks, geometry, *, editorial=False):
                     or not design.nonempty(page.get('visual_family'))
                     or page.get('visual_family') not in design.VISUAL_FAMILIES):
                 raise ValueError(f"Slide {page['slide']} needs a contribution, two specific content units and a visual family")
-        if any(item.get('kind') == 'small_projected_text' for item in task['geometry_findings']):
+        if any(item.get('kind') in {'small_projected_text', 'below_projection_text_target'}
+               for item in task['geometry_findings']):
             if not design.nonempty(page.get('small_text_review')):
                 raise ValueError(f"Resolve or explain measured small text on slide {page['slide']}")
         problems.extend({'kind': key, 'slide': page['slide']} for key, value in checks.items() if not value)

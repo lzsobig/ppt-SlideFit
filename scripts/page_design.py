@@ -31,6 +31,7 @@ REVIEW_CHECKS = ('focus_matches_plan', 'image_text_relationship', 'readable_at_p
 GUIDE_CLEARANCE_PT = 5
 MAX_GUIDE_MOVE_PT = 18
 PROJECTION_BODY_PT_AT_540 = 16
+PROJECTION_BODY_TARGET_PT = 20
 
 
 def nonempty(v):
@@ -64,6 +65,9 @@ def catalog(analysis, previews, labels, output):
             raise ValueError('Reviewed pages need purpose and visual review note')
         if 'layout_group' in label and not nonempty(label['layout_group']):
             raise ValueError('Reviewed layout_group must be a nonempty string')
+        if 'visual_family' in label and (not isinstance(label['visual_family'], str)
+                                        or label['visual_family'] not in VISUAL_FAMILIES):
+            raise ValueError('Unknown visual_family')
         if 'page_role' in label and label['page_role'] not in ('cover', 'toc', 'chapter', 'content', 'ending'):
             raise ValueError('Reviewed page_role must be cover, toc, chapter, content or ending')
         uses = label.get('uses', [])
@@ -298,18 +302,25 @@ def geometry_report(render, source=None, *, previews=None, slide_roles=None):
     candidates = []
     guide_issues = []
     small_text = []
-    height = render.get('canvas_emu', {}).get('height', 6858000) / 12700
-    floor = round(PROJECTION_BODY_PT_AT_540 * height / 540, 1)
+    slide_height = render.get('canvas_emu', {}).get('height', 6858000) / 12700
+    floor = round(PROJECTION_BODY_PT_AT_540 * slide_height / 540, 1)
     for number, objects in by_slide.items():
         texts = [o for o in objects if o['text_bounds_status'] == 'available']
         guide_issues.extend(guide_findings(number, texts, guides.get(number, [])))
         for obj in texts:
             y = obj['text_bounds_points']['y']
-            small = [r for r in obj.get('font_runs', []) if 0 < r['points'] < floor]
-            if height * .16 <= y < height * .91 and sum(r['characters'] for r in small) >= 8:
-                small_text.append({'slide': number, 'kind': 'small_projected_text',
-                                   'shape_id': obj['shape_id'], 'minimum_points': round(min(r['points'] for r in small), 1),
-                                   'reference_floor_points': floor})
+            if not slide_height * .16 <= y < slide_height * .91:
+                continue
+            runs = obj.get('font_runs', [])
+            for threshold, kind, field in (
+                (floor, 'small_projected_text', 'reference_floor_points'),
+                (PROJECTION_BODY_TARGET_PT, 'below_projection_text_target', 'reference_target_points'),
+            ):
+                small = [r for r in runs if 0 < r['points'] < threshold]
+                if sum(r['characters'] for r in small) >= 8:
+                    small_text.append({'slide': number, 'kind': kind, 'shape_id': obj['shape_id'],
+                                       'minimum_points': round(min(r['points'] for r in small), 1), field: threshold})
+                    break
         media = [o for o in objects if o['type'] in (11, 13, 19)]
         pairs = [(a, b, 'text_text') for a, b in combinations(texts, 2)]
         pairs.extend((a, b, 'text_media') for a in texts for b in media if a['shape_id'] != b['shape_id'])
@@ -435,67 +446,31 @@ def compare_text_fit(candidates, slide, shape_id):
 
 
 def rhythm_issues(pages):
-    issues, run = [], []
-    last_key = None
-    for page in [*sorted(pages, key=lambda p: p['slide']), None]:
-        key = None
-        if page is not None:
-            kind = page.get('page_kind')
-            if kind not in ('cover', 'section', 'content', 'closing', 'appendix'):
-                raise ValueError('Visual observations require page_kind')
-            if kind == 'content':
-                layout, density = page.get('layout_group'), page.get('density')
-                if not nonempty(layout) or density not in ('low', 'appropriate', 'overloaded') or type(page.get('two_half_images')) is not bool:
-                    raise ValueError('Content observations require layout_group, density and two_half_images')
-                key = ' '.join(layout.split()).casefold()
-                if density == 'low':
-                    issues.append({'slide': page['slide'], 'kind': 'low_density_two_half_images' if page['two_half_images'] else 'low_content_density'})
-                elif density == 'overloaded':
-                    issues.append({'slide': page['slide'], 'kind': 'overloaded_content'})
-        if key != last_key or key is None:
-            if len(run) >= 3:
-                rationale = run[0].get('series_rationale')
-                aligned_series = (nonempty(rationale) and all(
-                    p.get('series_rationale') == rationale
-                    and p['density'] == 'appropriate' for p in run))
-                if not aligned_series:
-                    issues.append({'slides': [p['slide'] for p in run], 'kind': 'repeated_layout', 'layout_group': last_key})
-            run = []
-        if key is not None:
-            run.append(page)
-        last_key = key
-    issues.extend(concentrated_rhythm(pages))
-    return issues
-
-
-def concentrated_rhythm(pages):
-    """Catch visually equivalent body pages even when interleaved or mirrored."""
-    body = []
-    emitted, issues = set(), []
-    for page in sorted(pages, key=lambda row: row['slide']):
-        if page.get('page_kind') != 'content':
-            body.clear()
+    issues, families, layouts = [], {}, {}
+    for page in sorted(pages, key=lambda p: p['slide']):
+        kind = page.get('page_kind')
+        if kind not in ('cover', 'section', 'content', 'closing', 'appendix'):
+            raise ValueError('Visual observations require page_kind')
+        if kind != 'content':
             continue
-        body.append(page)
-        window = body[-5:]
-        if len(window) < 5:
-            continue
-        families = {}
-        for member in window:
-            label = member.get('visual_family')
-            if nonempty(label):
-                families.setdefault(label.strip().casefold(), []).append(member)
-        for label, members in families.items():
-            if len(members) < 3:
-                continue
-            ids = tuple(member['slide'] for member in members)
-            if ids in emitted:
-                continue
-            emitted.add(ids)
-            reason = members[0].get('series_rationale')
-            if not nonempty(reason) or any(m.get('series_rationale') != reason or m.get('density') != 'appropriate'
-                                          for m in members):
-                issues.append({'kind': 'concentrated_visual_family', 'slides': list(ids), 'layout_group': label})
+        layout, density = page.get('layout_group'), page.get('density')
+        if not nonempty(layout) or density not in ('low', 'appropriate', 'overloaded') or type(page.get('two_half_images')) is not bool:
+            raise ValueError('Content observations require layout_group, density and two_half_images')
+        family = page.get('visual_family')
+        if nonempty(family):
+            families.setdefault(' '.join(family.split()).casefold(), []).append(page['slide'])
+        layouts.setdefault(' '.join(layout.split()).casefold(), []).append(page['slide'])
+        if density == 'low':
+            issues.append({'slide': page['slide'], 'kind': 'low_density_two_half_images' if page['two_half_images'] else 'low_content_density'})
+        elif density == 'overloaded':
+            issues.append({'slide': page['slide'], 'kind': 'overloaded_content'})
+    reported = set()
+    for kind, groups in (('concentrated_visual_family', families), ('repeated_layout', layouts)):
+        for label, slides in groups.items():
+            key = tuple(slides)
+            if len(slides) > 2 and key not in reported:
+                issues.append({'slides': slides, 'kind': kind, 'layout_group': label})
+                reported.add(key)
     return issues
 
 
@@ -506,9 +481,10 @@ REVISION_ACTIONS = {
     'low_content_density': '信息充分性不足：能进一页就进一页。与同论点前后页试合并，或换高承载复合原页补足定量对照、口径与结论。',
     'low_density_two_half_images': '禁止纯双大图水页：能进一页就进一页，同屏补足量化指标、差异解读与边界；仍需双图时共用图例并放大证据。',
     'overloaded_content': '信息必要性不足：保留主结论、核心差值与主证据，删掉重复复述与套话或将次要推导转附录，不靠缩字硬塞。',
-    'repeated_layout': '核对这些页是否共享同尺度或读法。其他内容调整主图、图文比例或阅读顺序。',
+    'repeated_layout': '同一正文构图全稿最多用两次。保留最需要该版式的两页，其余合页或换合适的原页。',
     'concentrated_visual_family': '检查间隔复用或镜像后仍同构的几页。优先把相同论点和证据合页，换成真正适合内容的阅读方式。',
     'small_projected_text': '在实际放映画面查看小字。先提炼文字或换框，正文不要缩成注脚。',
+    'below_projection_text_target': '低于 20 磅默认目标。按 PowerPoint 放映核实可读性，画面清楚时可保留。',
     'text_text': '检查两个文本的可见边界，精简重叠文字或调整原框位置。',
     'text_media': '保护主图可读范围，把相交文字移到图外或换用适配原页。',
     'possible_text_overflow': '查看实际渲染，先精简换行或换框，仍有需要再局部调整字号。',

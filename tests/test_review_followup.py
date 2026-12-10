@@ -21,7 +21,7 @@ class OutlineTests(unittest.TestCase):
         return {'source_slide': slide, 'source_sha256': 'template', 'estimated_fit': fit,
                 'composition_match': match, 'template_semantics': {'layout_group': group}}
 
-    def test_third_repeat_can_change_without_breaking_a_semantic_match(self):
+    def test_unresolved_whole_deck_repeat_is_reported_without_weakening_semantics(self):
         messages = [{'id': f'p{i}', 'kind': 'image-text'} for i in range(4)]
         same = self.candidate(1, 'same')
         high_risk = self.candidate(2, 'only looks different', match=False)
@@ -31,22 +31,24 @@ class OutlineTests(unittest.TestCase):
         result = page_selection.plan_outline(messages, choices)
         self.assertEqual([p['proposed']['source_slide'] for p in result['pages']], [1, 1, 4, 1])
         self.assertIn('review_repeated_layout', {r['kind'] for r in result['baseline_findings']})
-        self.assertFalse(result['findings'])
+        self.assertEqual([item['slides'] for item in result['findings']], [[1, 2, 4]])
         self.assertFalse(result['automatic_selection'])
 
-    def test_comparison_series_stays_aligned_but_low_density_fails_review(self):
+    def test_comparison_series_can_reuse_a_layout_twice(self):
         messages = [{'id': f'p{i}', 'kind': 'comparison', 'compare_series': 'conditions'}
                     for i in range(3)]
         same = self.candidate(1, 'same')
         alt = self.candidate(2, 'alt')
         result = page_selection.plan_outline(messages, [[same, alt]] * 3)
-        self.assertEqual([p['proposed']['source_slide'] for p in result['pages']], [1, 1, 1])
-        self.assertEqual(result['findings'][0]['declared_comparison_series'], 'conditions')
+        self.assertEqual([p['proposed']['source_slide'] for p in result['pages']], [1, 1, 2])
+        self.assertEqual(result['baseline_findings'][0]['declared_comparison_series'], 'conditions')
+        self.assertFalse(result['findings'])
         pages = [{'slide': i, 'page_kind': 'content', 'layout_group': 'pair',
                   'density': 'appropriate', 'two_half_images': True,
                   'series_rationale': 'Same scale and stable panel ordering for three independent materials'}
                  for i in range(1, 4)]
-        self.assertFalse(page_design.rhythm_issues(pages))
+        self.assertFalse(page_design.rhythm_issues(pages[:2]))
+        self.assertEqual([issue['kind'] for issue in page_design.rhythm_issues(pages)], ['repeated_layout'])
         pages[-1]['density'] = 'low'
         self.assertEqual({issue['kind'] for issue in page_design.rhythm_issues(pages)},
                          {'repeated_layout', 'low_density_two_half_images'})
@@ -65,23 +67,34 @@ class OutlineTests(unittest.TestCase):
 
     def test_mirroring_or_interleaving_does_not_remove_layout_repetition(self):
         pages = [{'slide': i, 'page_kind': 'content', 'layout_group': f'group-{i}',
-                  'visual_family': 'single-figure-analysis' if i % 2 else 'process',
-                  'density': 'appropriate', 'two_half_images': False}
-                 for i in range(1, 6)]
+                  'visual_family': 'single-figure-analysis' if i in (1, 4, 8) else f'other-{i}',
+                  'density': 'appropriate', 'two_half_images': False} for i in range(1, 9)]
+        pages[4] = {'slide': 5, 'page_kind': 'section'}
         self.assertEqual(page_design.rhythm_issues(pages), [
-            {'kind': 'concentrated_visual_family', 'slides': [1, 3, 5],
+            {'kind': 'concentrated_visual_family', 'slides': [1, 4, 8],
              'layout_group': 'single-figure-analysis'}])
 
+    def test_recommend_can_replace_an_interleaved_repeat(self):
+        messages = [{'id': f'p{i}', 'kind': 'image-text'} for i in range(5)]
+        same, process, alt = [self.candidate(i, name) for i, name in enumerate(('same', 'process', 'alt'), 1)]
+        result = page_selection.plan_outline(messages, [[same], [process], [same], [process], [same, alt]])
+        self.assertEqual(result['baseline_findings'][0]['slides'], [1, 3, 5])
+        self.assertEqual([p['proposed']['source_slide'] for p in result['pages']], [1, 2, 1, 2, 3])
+        self.assertFalse(result['findings'])
+
     def test_measured_body_font_flags_small_runs_but_not_footer(self):
-        report = {'slides': 1, 'source_sha256': 'fixture', 'canvas_emu': {'width': 12192000, 'height': 6858000},
+        report = {'slides': 2, 'source_sha256': 'fixture', 'canvas_emu': {'width': 12192000, 'height': 6858000},
                   'object_metrics': [
                       {'slide': 1, 'shape_id': str(i), 'coordinate_space': 'slide_points',
                        'type': 17, 'text_bounds_status': 'available',
                        'text_bounds_points': {'x': 0, 'y': y, 'cx': 150, 'cy': 10},
                        'font_runs': [{'points': size, 'characters': 10}]}
-                      for i, (y, size) in enumerate([(120, 12), (515, 12), (260, 17)], 1)]}
+                      for i, (y, size) in enumerate([(120, 12), (515, 12), (260, 17), (340, 20)], 1)]}
+        report['object_metrics'].append(dict(report['object_metrics'][2], slide=2, shape_id='1'))
         findings = page_design.geometry_report(report)['small_text_candidates']
-        self.assertEqual([(item['shape_id'], item['reference_floor_points']) for item in findings], [('1', 16)])
+        self.assertEqual([(item['slide'], item['shape_id'], item['kind']) for item in findings], [
+            (1, '1', 'small_projected_text'), (1, '3', 'below_projection_text_target'),
+            (2, '1', 'below_projection_text_target')])
 
 
 class BindingDeliveryTests(unittest.TestCase):
