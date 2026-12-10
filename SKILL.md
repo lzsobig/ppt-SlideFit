@@ -15,6 +15,8 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 整稿先从代表性原页读出模板的版式、字号和用色规律，再决定每页沿用整页、补原生组件还是保持现状。网图由可用的联网搜索工具召回，选图要看原图在实际图框里的裁切和阅读效果。详见 [用原模板做设计决定和主动配图](references/page-planning.md#读懂原模板再选页和选件)。
 
+挑选或更换封面前，读取本地模板库根目录的 `cover-preferences.md`（如有），按其中允许的封面构图、学校和署名规则选择原生模板页。换校徽或院徽时一并检查封面的母版、版式和 PowerPoint 实渲画面。
+
 ## 开始
 
 所有脚本路径相对本 skill，运行时解析为绝对路径。先运行 `python scripts/workbench.py doctor`；核心需要 Python 3.10+、lxml、Pillow，Windows 实际渲染需要 PowerPoint 与 pywin32。缺失时可运行 `python -m pip install -r scripts/requirements-core.txt`，不默认装 TeX、Graphviz 或 LibreOffice。`doctor` 的 `skill_install` 必须为 `ok: true`；从源码更新后运行 `powershell -ExecutionPolicy Bypass -File scripts/install_skill.ps1 -Destination <Codex skills 目录>`，避免只同步部分文件。
