@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import Image
 from test_workbench import make_template
 
+import asset_finder
 import import_objects
 import library_discovery
 import media_assets
@@ -82,6 +83,44 @@ class LibraryDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(result['pages']), 1)
         self.assertEqual(result['excluded'][0]['template_id'], foreign['template_id'])
         self.assertIn('inheritance differs', result['excluded'][0]['reason'])
+
+    def test_asset_finder_can_bind_registered_shape_and_separates_inventory(self):
+        found = asset_finder.find_assets(library=self.library, query='方法标签', content_shape='method')
+        self.assertEqual(len(found['components']), 1)
+        match = found['components'][0]
+        self.assertEqual(match['content_shape'], 'method')
+        self.assertEqual(match['content_shapes'], ['method'])
+        hint = match['import_hint']
+        verified = import_objects.registered_source(hint, Path(hint['from_pptx']))
+        self.assertEqual(verified['registry_sha256'], self.registration['registry_sha256'])
+        self.assertFalse(asset_finder.find_assets(library=self.library, content_shape='comparison')['components'])
+        all_hits = asset_finder.find_assets(library=self.library)
+        self.assertEqual(len(all_hits['components']), 1)
+        self.assertTrue(all_hits['inventory'])
+        self.assertTrue(all('import_hint' not in item for item in all_hits['inventory']))
+        self.assertGreater(all_hits['library_stats']['components_scanned'], 1)
+        self.assertEqual(all_hits['library_stats']['reviewed_usable'], 1)
+
+    def test_diagram_query_does_not_match_unrelated_pages_by_deck_title_alone(self):
+        w.write_json(self.library / 'template-labels.json', {
+            w.sha(self.target): {'name': '雷达图与其他页面', 'donor_only': True},
+        })
+        result = asset_finder.find_assets(library=self.library, query='雷达图')
+        self.assertFalse(result['pages'])
+        self.assertFalse(result['components'])
+        donor, ids = make_template(self.root, 'radar')
+        self.register(donor, ids, page_use='雷达图')
+        result = asset_finder.find_assets(library=self.library, query='雷达图')
+        self.assertEqual([row['source_slide'] for row in result['pages']], [1])
+        self.assertEqual(result['pages'][0]['template_id'], w.sha(donor))
+
+    def test_retired_pages_stay_out_of_automatic_search(self):
+        entries, warnings = library_discovery.local_entries(self.library)
+        self.assertFalse(warnings)
+        target = w.sha(self.target)
+        entries[target]['archived'] = True
+        self.assertEqual(library_discovery.page_matches(self.request['page'], entries), [])
+        self.assertTrue(library_discovery.page_matches(self.request['page'], entries, target))
 
     def test_pool_uses_same_page_roles_for_options_and_candidates(self):
         donor, _ = make_template(self.root, 'uncatalogued', '7f0000')

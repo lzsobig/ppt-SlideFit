@@ -32,6 +32,27 @@ class PageDesignTests(unittest.TestCase):
             'slide': 1, 'pattern': 'hero-explanation', 'purpose': '装置照片与检测方法',
             'primary_shapes': [self.ids['picture']], 'review_note': '看过原页，主图位于右侧'}]})
 
+    def test_review_exclusions_skip_unfit_pages_without_hiding_unreviewed_pages(self):
+        from recommend import recommend
+
+        labels = w.read_json(self.labels)
+        labels['excluded_pages'] = [{'slide': 2, 'reason': '使用教程'}]
+        w.write_json(self.labels, labels)
+        catalog = self.root / 'catalog.json'
+        pages = d.catalog(self.analysis, self.render, self.labels, catalog)['pages']
+        self.assertEqual(pages[1]['excluded_reason'], '使用教程')
+        brief = self.root / 'brief.json'
+        w.write_json(brief, {'messages': [{'id': 'intro', 'kind': 'points', 'source': 'test'}]})
+        for reviewed_only, expected in [(False, {1, 3}), (True, {1})]:
+            result = recommend(self.analysis, brief, page_catalog=catalog, reviewed_only=reviewed_only)
+            self.assertEqual({row['source_slide'] for row in result['matches'][0]['primary_candidates']}, expected)
+        for invalid in ([{'slide': 1, 'reason': 'conflict'}], [{'slide': 2, 'reason': ''}],
+                        [{'slide': 8, 'reason': 'missing'}], [{'slide': 3, 'reason': 'duplicate'}] * 2):
+            labels['excluded_pages'] = invalid
+            w.write_json(self.labels, labels)
+            with self.assertRaisesRegex(ValueError, 'Excluded pages'):
+                d.catalog(self.analysis, self.render, self.labels, self.root / 'invalid.json')
+
     def test_revision_checks_preserved_page_and_promised_text(self):
         after = self.root / 'after'
         after.mkdir()

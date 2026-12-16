@@ -273,12 +273,14 @@ def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None
         if 'page_use' in message and (not isinstance(message['page_use'], str) or not message['page_use'].strip()):
             raise ValueError('page_use must name a nonempty reviewed template purpose')
     semantics = {}
+    excluded = set()
     if page_catalog is not None:
         from page_design import verify_catalog
         catalog = verify_catalog(page_catalog)
         if catalog['source_sha256'] != primary['sha256']:
             raise ValueError('Page catalog belongs to a different template')
         semantics = {entry['slide']: entry['semantics'] for entry in catalog['pages'] if entry['reviewed'] is True}
+        excluded = {entry['slide'] for entry in catalog['pages'] if entry.get('excluded_reason')}
     fallback = []; warnings = []
     if library_index:
         index = read_json(library_index)
@@ -294,6 +296,8 @@ def recommend(primary_path, brief_path, library_index=None, *, page_catalog=None
         result = []
         for template in templates:
             for slide in template['slides']:
+                if add_semantics and slide['slide_index'] in excluded:
+                    continue
                 if reviewed_only and add_semantics and slide['slide_index'] not in semantics:
                     continue
                 candidate = score_slide(message, slide)

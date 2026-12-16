@@ -42,6 +42,44 @@ class VNextTest(unittest.TestCase):
         importer.materialize_styles(package, part, node, dict(latin_font='Times New Roman', ea_font='微软雅黑'))
         self.assertEqual(node.find('.//a:ea', w.NS).get('typeface'), '微软雅黑')
 
+    def test_solid_group_fill_and_line_are_resolved_from_the_imported_group(self):
+        import import_objects as importer
+
+        source, _ = make_template(self.folder)
+        package = w.entries(source)
+        part = w.refs(source)[0].part_name
+        group = w.xml(f"""<p:grpSp xmlns:p="{w.P}" xmlns:a="{w.A}">
+          <p:grpSpPr><a:solidFill><a:srgbClr val="029676"/></a:solidFill></p:grpSpPr>
+          <p:sp><p:spPr><a:grpFill/><a:ln w="28575">
+            <a:solidFill><a:schemeClr val="bg1"/></a:solidFill>
+          </a:ln></p:spPr><p:style>
+            <a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef>
+            <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>
+          </p:style></p:sp>
+        </p:grpSp>""".encode())
+        importer.materialize_styles(package, part, group, {})
+        importer.explicit_native_component(package, package, group)
+        props = group.find('p:sp/p:spPr', w.NS)
+        self.assertEqual(len(props.findall('a:ln', w.NS)), 1)
+        self.assertEqual(props.find('a:ln', w.NS).get('w'), '28575')
+        self.assertEqual(props.find('a:ln/a:solidFill/a:srgbClr', w.NS).get('val'), 'FFFFFF')
+        self.assertIsNone(props.find('a:noFill', w.NS))
+        self.assertIsNotNone(props.find('a:grpFill', w.NS))
+        with self.assertRaisesRegex(ValueError, 'parent'):
+            importer.explicit_native_component(package, package, group.find('p:sp', w.NS))
+        group.remove(group.find('p:grpSpPr', w.NS))
+        with self.assertRaisesRegex(ValueError, 'parent'):
+            importer.explicit_native_component(package, package, group)
+
+    def test_unsupported_partial_stroke_stays_blocked(self):
+        import import_objects as importer
+
+        theme = w.xml(f'<a:ln xmlns:a="{w.A}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>'.encode())
+        for attributes in ('<a:ln w="9525"><a:custDash/></a:ln>', '<a:ln><a:solidFill/></a:ln>'):
+            local = w.xml(f'<a:wrapper xmlns:a="{w.A}">{attributes}</a:wrapper>'.encode())[0]
+            with self.assertRaisesRegex(ValueError, 'Partially inherited'):
+                importer.merge_solid_outline(theme, local)
+
     def test_import_native_table_and_replace_target_without_node(self):
         from unittest.mock import patch
 

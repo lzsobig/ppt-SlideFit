@@ -137,6 +137,20 @@ def materialize_styles(package, part, node, options):
                 set_text_color(prop, options['default_text_rgb'])
 
 
+def merge_solid_outline(theme_line, local_line):
+    """Carry over an explicit solid stroke while freezing the theme's dash and join."""
+    allowed = {f'{{{A}}}{name}' for name in ('solidFill', 'prstDash', 'miter', 'round', 'bevel')}
+    if (theme_line.tag != f'{{{A}}}ln' or len(local_line) != 1
+            or local_line[0].tag != f'{{{A}}}solidFill' or len(local_line[0]) != 1
+            or not local_line.get('w', '').isdigit()
+            or any(child.tag not in allowed for child in theme_line)
+            or len(theme_line.findall('a:solidFill', NS)) != 1):
+        raise ValueError('Partially inherited shape line requires whole-page reuse')
+    theme_line.attrib.update(local_line.attrib)
+    theme_line.replace(theme_line.find('a:solidFill', NS), copy.deepcopy(local_line[0]))
+    return theme_line
+
+
 def materialize_shape_style(shape, theme):
     """Materialize only theme matrix properties that have an unambiguous native equivalent."""
     style, props = shape.find('p:style', NS), shape.find('p:spPr', NS)
@@ -149,14 +163,15 @@ def materialize_shape_style(shape, theme):
         index = int(ref.get('idx', '0')) if ref is not None else 0
         if props.xpath(explicit, namespaces=NS) or not index:
             continue
-        if name == 'lnRef' and props.find('a:ln', NS) is not None:
-            raise ValueError('Partially inherited shape line requires whole-page reuse')
         if name == 'fillRef' and index >= 1001:
             styles, index = 'bgFillStyleLst', index - 1000
         entries = matrix.find(f'a:{styles}', NS) if matrix is not None else None
         if entries is None or not 1 <= index <= len(entries):
             raise ValueError(f'Unresolved shape style {name}')
         paint = copy.deepcopy(entries[index - 1])
+        local_line = props.find('a:ln', NS) if name == 'lnRef' else None
+        if local_line is not None:
+            paint = merge_solid_outline(paint, local_line)
         if name == 'effectRef':
             if len(paint) != 1 or paint[0].tag != f'{{{A}}}effectLst':
                 raise ValueError('Complex theme effect requires whole-page reuse')
@@ -167,11 +182,14 @@ def materialize_shape_style(shape, theme):
             resolved = copy.deepcopy(ref[0])
             resolved.extend(copy.deepcopy(list(placeholder)))
             placeholder.getparent().replace(placeholder, resolved)
+        if local_line is not None:
+            props.replace(local_line, paint)
+            continue
         successors = props.xpath('./a:ln | ./a:effectLst | ./a:effectDag | ./a:scene3d | ./a:sp3d | ./a:extLst', namespaces=NS)
         if name != 'fillRef':
             successors = [n for n in successors if n.tag != f'{{{A}}}ln']
         props.insert(props.index(successors[0]) if successors else len(props), paint)
-    if not props.xpath(FILL_TAGS, namespaces=NS) and style.find('a:fillRef', NS) is not None:
+    if not props.xpath(FILL_TAGS + ' | a:grpFill | a:blipFill', namespaces=NS) and style.find('a:fillRef', NS) is not None:
         next_node = props.xpath('./a:ln | ./a:effectLst | ./a:effectDag | ./a:scene3d | ./a:sp3d | ./a:extLst', namespaces=NS)
         props.insert(props.index(next_node[0]) if next_node else len(props), X.Element(f'{{{A}}}noFill'))
     # The explicit-native check below still requires font, size and foreground on every run.
@@ -222,8 +240,14 @@ def explicit_native_component(target, source, node):
             or any(key.startswith(f'{{{R}}}') for child in node.iter() for key in child.attrib)):
         raise ValueError('Explicit native import requires a self-styled shape, group or table without themed values or dependencies')
     for shape in node.xpath('self::p:sp | .//p:sp', namespaces=NS):
-        if not shape.xpath('./p:spPr/a:noFill | ./p:spPr/a:solidFill | ./p:spPr/a:gradFill', namespaces=NS):
+        fills = shape.xpath('./p:spPr/a:noFill | ./p:spPr/a:solidFill | ./p:spPr/a:gradFill | ./p:spPr/a:grpFill', namespaces=NS)
+        if len(fills) != 1:
             raise ValueError('Each explicit shape must specify its fill')
+        if fills[0].tag == f'{{{A}}}grpFill':
+            parent = shape.getparent()
+            if (shape is node or parent.tag != f'{{{P}}}grpSp'
+                    or len(parent.xpath('./p:grpSpPr/a:solidFill/a:srgbClr', namespaces=NS)) != 1):
+                raise ValueError('Group fill needs an explicit solid RGB parent inside the imported object')
     if table is not None:
         require_explicit_cells(table)
     for run in node.xpath('.//a:r[a:t[normalize-space()]]', namespaces=NS):
@@ -398,6 +422,46 @@ def stage_object(data, destpart, staging_donor, srcpart, source_root, donor, mar
     return new, stage_data, stagepart
 
 
+def prepare_donor(source_data, srcpart, item, target_theme):
+    """Resolve a fresh donor node with the same eligibility checks in search and import."""
+    source_root = xml(source_data[srcpart])
+    donor = target_object(source_root, item, int(item['source_slide']))
+    policy = item.get('style_policy', 'inheritance')
+    tbl = table_element(donor)
+    is_table = tbl is not None
+    if ((X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} and not is_table)
+            or donor.getparent().tag != f'{{{P}}}spTree'):
+        raise ValueError('Expected a top-level shape, picture, group, or native table')
+    if is_table != ('table' in item):
+        raise ValueError('A native table requires table options; other objects cannot use them')
+    if donor.xpath('.//p:ph | .//a:fld | .//a:hlinkClick | .//a:hlinkMouseOver | .//p:contentPart'
+                   ' | .//mc:AlternateContent | .//p:graphicFrame',
+                   namespaces=dict(NS, mc='http://schemas.openxmlformats.org/markup-compatibility/2006')):
+        raise ValueError('Donor has an unsupported placeholder, link, field or embedded object')
+    shape_ids = set(donor.xpath('.//p:cNvPr/@id', namespaces=NS))
+    if shape_ids & set(source_root.xpath('.//p:timing//@spid', namespaces=NS)):
+        raise ValueError('Selected donor object has animations; clone its full source slide to preserve them')
+    for n in donor.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
+        if n.get('id') not in shape_ids:
+            raise ValueError('Group connects to an object outside the selected group')
+    if item.get('materialize_styles') or item.get('shape_styles'):
+        if policy != 'explicit_native':
+            raise ValueError('Style materialization and overrides require explicit_native policy')
+        if item.get('materialize_styles'):
+            materialize_styles(source_data, srcpart, donor, item)
+        apply_shape_styles(donor, item)
+    if item.get('auto_theme_adapt') and 'fill_colors' not in item:
+        from asset_finder import compute_accent_color_map
+
+        donor_fills = explicit_style(donor).get('fill_rgb', [])
+        auto_map = compute_accent_color_map(donor_fills, target_theme['accent_colors'])
+        if auto_map:
+            item['fill_colors'] = auto_map
+    if 'scale' in item:
+        scale_imported_node(donor, item['scale'])
+    return source_root, donor, tbl
+
+
 def import_objects(target, plan_path, output):
     target, plan_path, output = Path(target).resolve(), Path(plan_path).resolve(), Path(output).resolve()
     if output.exists() or output == target:
@@ -438,41 +502,9 @@ def import_objects(target, plan_path, output):
             if not 1 <= destination_slide <= len(original_refs) or not 1 <= source_slide <= len(source_refs):
                 raise ValueError('Source/destination slide is outside its deck')
             destpart, srcpart = original_refs[destination_slide - 1].part_name, source_refs[source_slide - 1].part_name
-            source_root = xml(source_data[srcpart])
-            donor = target_object(source_root, item, source_slide)
+            source_root, donor, tbl = prepare_donor(source_data, srcpart, item, target_theme)
             policy = item.get('style_policy', 'inheritance')
-            tbl = table_element(donor)
             is_table = tbl is not None
-            if ((X.QName(donor).localname not in {'sp', 'pic', 'grpSp'} and not is_table)
-                    or donor.getparent().tag != f'{{{P}}}spTree'):
-                raise ValueError('Expected a top-level shape, picture, group, or native table')
-            if is_table != ('table' in item):
-                raise ValueError('A native table requires table options; other objects cannot use them')
-            if donor.xpath('.//p:ph | .//a:fld | .//a:hlinkClick | .//a:hlinkMouseOver | .//p:contentPart'
-                           ' | .//mc:AlternateContent | .//p:graphicFrame',
-                           namespaces=dict(NS, mc='http://schemas.openxmlformats.org/markup-compatibility/2006')):
-                raise ValueError('Donor has an unsupported placeholder, link, field or embedded object')
-            shape_ids = set(donor.xpath('.//p:cNvPr/@id', namespaces=NS))
-            if shape_ids & set(source_root.xpath('.//p:timing//@spid', namespaces=NS)):
-                raise ValueError('Selected donor object has animations; clone its full source slide to preserve them')
-            for n in donor.xpath('.//a:stCxn | .//a:endCxn', namespaces=NS):
-                if n.get('id') not in shape_ids:
-                    raise ValueError('Group connects to an object outside the selected group')
-            if item.get('materialize_styles') or item.get('shape_styles'):
-                if policy != 'explicit_native':
-                    raise ValueError('Style materialization and overrides require explicit_native policy')
-                if item.get('materialize_styles'):
-                    materialize_styles(source_data, srcpart, donor, item)
-                apply_shape_styles(donor, item)
-            if item.get('auto_theme_adapt') and 'fill_colors' not in item:
-                from asset_finder import compute_accent_color_map
-
-                donor_fills = explicit_style(donor).get('fill_rgb', [])
-                auto_map = compute_accent_color_map(donor_fills, target_theme['accent_colors'])
-                if auto_map:
-                    item['fill_colors'] = auto_map
-            if 'scale' in item:
-                scale_imported_node(donor, item['scale'])
             if is_table:
                 freeze_style_id(tbl, data, source_data, explicit_native=policy == 'explicit_native')
                 if any(k in item for k in ('text', 'node_texts', 'child_replacements', 'props')):

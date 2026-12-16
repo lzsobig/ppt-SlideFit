@@ -122,6 +122,37 @@ class AssetFinderTests(unittest.TestCase):
             self.assertTrue(fidelity)
             self.assertTrue(readback['passed'], readback['errors'])
 
+    def test_offer_import_only_when_source_and_target_match(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'donor.pptx'
+            ident = _make_deck(source)
+            theme = asset_finder.extract_target_theme(source)
+            donor_hash = w.sha(source)
+            target = w.entries(source)
+
+            def check_candidate(**settings):
+                hint = dict(from_pptx=str(source), source_slide=1, shape_id=ident,
+                            style_policy='explicit_native', materialize_styles=True, auto_theme_adapt=True,
+                            latin_font=theme['latin_font'], ea_font=theme['ea_font'])
+                match = dict(template_id=donor_hash, import_hint=hint, **settings)
+                asset_finder._preflight_imports([match], target, theme)
+                return match
+
+            valid = check_candidate()
+            self.assertEqual(valid['import_status'], 'style_checked')
+            self.assertNotIn('fill_colors', valid['import_hint'])
+            limited = check_candidate(fits_with_safe_scale=False)
+            self.assertIsNone(limited['import_hint'])
+            self.assertEqual(limited['import_status'], 'region_too_small')
+            presentation = w.xml(target['ppt/presentation.xml'])
+            presentation.find('p:sldSz', w.NS).set('cx', '6858000')
+            target['ppt/presentation.xml'] = w.dump_xml(presentation)
+            mismatch = check_candidate()
+            self.assertIsNone(mismatch['import_hint'])
+            self.assertIn('canvas', mismatch['import_note'])
+            source.write_bytes(b'corrupt')
+            self.assertEqual(check_candidate()['import_status'], 'source_changed')
+
     def test_find_assets_cli_and_mock_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             lib = Path(tmp) / 'lib'
@@ -130,6 +161,7 @@ class AssetFinderTests(unittest.TestCase):
             (rdir / 'previews').mkdir(parents=True)
             (rdir / 'catalog-previews').mkdir(parents=True)
             Image.new('RGB', (480, 270), (20, 90, 160)).save(rdir / 'previews' / 'slide-001.png')
+            Image.new('RGB', (480, 270), (20, 90, 160)).save(rdir / 'previews' / 'slide-002.png')
             Image.new('RGB', (320, 180), (40, 110, 180)).save(rdir / 'catalog-previews' / 'c1.png')
             w.write_json(lib / 'template-labels.json', {
                 tid: {'name': '测试流程图库', 'donor_only': True, 'profiles': ['research'], 'purpose': '技术路线与流程', 'clean_branding': True}
@@ -139,13 +171,17 @@ class AssetFinderTests(unittest.TestCase):
             w.write_json(rdir / 'page-catalog.json', {'pages': [{
                 'slide': 1, 'reviewed': True,
                 'semantics': {'pattern': 'process', 'purpose': '四步技术路线图', 'uses': ['roadmap', 'process'], 'layout_group': 'process'},
-            }]})
+            }, {'slide': 2, 'reviewed': False, 'excluded_reason': '使用教程'}]})
             w.write_json(rdir / 'registry.json', {'components': [{
                 'component_id': 'c1', 'name': '三步流程图', 'content_shape': 'process', 'item_count': 3,
+                'reviewed': True, 'usable': True,
                 'source_slide': 1, 'shape_id': '9', 'box_emu': {'width': 5_000_000, 'height': 2_500_000},
                 'slots': [{'slot_id': 's1', 'role': 'body', 'static': False}], 'tags': ['技术路线', '流程'],
                 'preview': 'catalog-previews/c1.png',
             }]})
+            registered = w.read_json(rdir / 'registry.json')
+            registered['components'].append(dict(registered['components'][0], component_id='c2', source_slide=2))
+            w.write_json(rdir / 'registry.json', registered)
 
             out_json = Path(tmp) / 'assets.json'
             sheet_png = Path(tmp) / 'sheet.png'
@@ -157,6 +193,9 @@ class AssetFinderTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             report = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(len(report['components']), 1)
+            self.assertEqual(report['components'][0]['component_id'], 'c1')
+            self.assertEqual(report['library_stats']['excluded_pages'], 1)
+            self.assertEqual(report['library_stats']['reviewed_usable'], 1)
             self.assertEqual(len(report['pages']), 1)
             self.assertTrue(sheet_png.is_file())
 

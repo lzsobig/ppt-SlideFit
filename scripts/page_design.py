@@ -78,10 +78,21 @@ def catalog(analysis, previews, labels, output):
         if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or i not in objects for i in ids):
             raise ValueError('Primary shapes must exist on the source page')
         annotations[n] = label
+    excluded = {}
+    exclusions = labels.get('excluded_pages', [])
+    if not isinstance(exclusions, list):
+        raise ValueError('Excluded pages must be a list')
+    for item in exclusions:
+        number = item.get('slide') if isinstance(item, dict) else None
+        if (type(number) is not int or not 1 <= number <= len(primary['slides'])
+                or number in annotations or number in excluded or not nonempty(item.get('reason'))):
+            raise ValueError('Excluded pages need a distinct unassigned slide number and a reason')
+        excluded[number] = item['reason']
     pages = []
     for slide in primary['slides']:
         n = slide['slide_index']
         pages.append({'slide': n, 'reviewed': n in annotations,
+                      **({'excluded_reason': excluded[n]} if n in excluded else {}),
                       'semantics': annotations.get(n), 'slots': slide['slots'],
                       'preview': str(Path(previews).resolve() / f'slide-{n:03d}.png')})
     result = {'schema': 'ppt-slidefit-page-design.v1', 'source_pptx': primary['path'],

@@ -11,6 +11,10 @@ import registry as reg
 import workbench as w
 
 SCHEMA = 'ppt-slidefit-assets.v1'
+SPECIFIC_DIAGRAMS = {
+    '鱼骨图', '鱼刺图', '石川图', '因果图', '关系图', '雷达图', '雷达', '蜘蛛网图',
+    '甘特图', '技术路线图', '架构图', '帕累托图', '柏拉图', 'fishbone', 'radar', 'ishikawa',
+}
 DIAGRAM_TERMS = {'流程', '路线', '技术路线', '架构', '模块', '对比', '步骤', '时间轴', '阶段', '矩阵', '卡片', 'process', 'roadmap', 'flow', 'timeline', 'architecture', 'matrix', 'compare'}
 
 
@@ -191,6 +195,52 @@ def _score_tokens(tokens, text):
     return sum(1 for tok in tokens if tok in hay)
 
 
+def _match_score(tokens, detail, template):
+    hits = _score_tokens(tokens, detail)
+    if any(term in SPECIFIC_DIAGRAMS for term in tokens) and not any(
+            term in detail.casefold() for term in tokens if term in SPECIFIC_DIAGRAMS):
+        return None
+    total = _score_tokens(tokens, f'{detail} {template}')
+    return total * 18 + hits * 12 if total or not tokens else None
+
+
+def _preflight_imports(matches, target, theme):
+    """Check the actual donor and target before offering cross-deck import parameters."""
+    from import_objects import explicit_native_component, prepare_donor
+
+    grouped = {}
+    for match in matches:
+        if not match['import_hint']:
+            continue
+        if match.get('fits_with_safe_scale') is False:
+            match.update(import_hint=None, import_status='region_too_small',
+                         import_note='目标区域不足，请放大区域或选其他版式。')
+            continue
+        grouped.setdefault(match['template_id'], []).append(match)
+    for template_id, group in grouped.items():
+        source = Path(group[0]['import_hint']['from_pptx'])
+        if w.sha(source) != template_id:
+            for match in group:
+                match.update(import_hint=None, import_status='source_changed',
+                             import_note='缓存原稿已变更，请重新校验模板库。')
+            continue
+        package, slides = w.entries(source), w.refs(source)
+        for match in group:
+            options = dict(match['import_hint'], cs_font=theme['latin_font'])
+            if match.get('table_grid'):
+                options['table'] = {}
+            try:
+                number = options['source_slide']
+                if not 1 <= number <= len(slides):
+                    raise ValueError('Registered slide is outside the donor')
+                _, node, _ = prepare_donor(package, slides[number - 1].part_name, options, theme)
+                explicit_native_component(target, package, node)
+            except ValueError as error:
+                match.update(import_hint=None, import_status='use_source_slide', import_note=str(error))
+            else:
+                match['import_status'] = 'style_checked'
+
+
 def find_assets(
     *,
     query='',
@@ -206,17 +256,19 @@ def find_assets(
     contact_sheet=None,
     donor_only=False,
 ):
-    """Fast-search 20 main templates and 13 donor libraries for pages and components."""
+    """Search active templates and distinguish registered components from raw objects."""
     root = reg.library_root(library)
     labels_path = root / 'template-labels.json'
     labels = w.read_json(labels_path) if labels_path.is_file() else {}
     tokens = [tok.strip().casefold() for tok in re.split(r'[\s,，、/]+', query or '') if tok.strip()]
-    prefers_donor = donor_only or any(tok in DIAGRAM_TERMS for tok in tokens)
+    prefers_donor = donor_only or any(tok in DIAGRAM_TERMS or tok in SPECIFIC_DIAGRAMS for tok in tokens)
     target_theme = extract_target_theme(target_pptx) if target_pptx else None
 
     page_hits = []
     comp_hits = []
-    stats = {'templates_scanned': 0, 'donor_libraries': 0, 'pages_scanned': 0, 'components_scanned': 0}
+    inventory = []
+    stats = {'templates_scanned': 0, 'donor_libraries': 0, 'pages_scanned': 0, 'components_scanned': 0,
+             'reviewed_usable': 0, 'excluded_pages': 0}
 
     templates_dir = root / 'templates'
     if templates_dir.is_dir():
@@ -237,70 +289,83 @@ def find_assets(
             rdir, rev = _revision_dir(tpl_dir)
             manifest_path = rdir / 'manifest.json'
             source_pptx = None
-            if manifest_path.is_file():
-                source_pptx = w.read_json(manifest_path).get('source')
-            if not source_pptx and (tpl_dir / 'source.pptx').is_file():
+            if (tpl_dir / 'source.pptx').is_file():
                 source_pptx = str(tpl_dir / 'source.pptx')
+            elif manifest_path.is_file():
+                source_pptx = w.read_json(manifest_path).get('source')
             t_name = lbl.get('name', tid[:12])
             t_purpose = lbl.get('purpose', '')
+            template_text = f'{t_name} {t_purpose}'
             t_profiles = lbl.get('profiles') or []
             prof_bonus = 20 if profile in t_profiles else (8 if profile == 'general' else 0)
             donor_bonus = 12 if (is_donor and prefers_donor) else 0
 
-            if kind in {'both', 'pages'}:
-                pc_path = rdir / 'page-catalog.json'
-                if pc_path.is_file():
-                    for page in w.read_json(pc_path).get('pages', []):
-                        if not page.get('reviewed'):
-                            continue
-                        stats['pages_scanned'] += 1
-                        sem = page.get('semantics') or {}
-                        search_blob = ' '.join([
-                            t_name, t_purpose, sem.get('purpose', ''),
-                            sem.get('pattern', ''), sem.get('layout_group', ''),
-                            ' '.join(sem.get('uses', [])),
-                        ])
-                        tok_hits = _score_tokens(tokens, search_blob)
-                        if tokens and tok_hits == 0:
-                            continue
-                        s_num = page['slide']
-                        prev = rdir / 'previews' / f'slide-{s_num:03d}.png'
-                        if not prev.is_file():
-                            continue
-                        score = tok_hits * 18 + prof_bonus + donor_bonus + (5 if lbl.get('clean_branding') else 0)
-                        page_hits.append({
-                            'kind': 'page',
-                            'score': score,
-                            'template_id': tid,
-                            'template_name': t_name,
-                            'donor_only': is_donor,
-                            'profiles': t_profiles,
-                            'source_slide': s_num,
-                            'source_pptx': source_pptx,
-                            'preview': str(prev),
-                            'pattern': sem.get('pattern'),
-                            'purpose': sem.get('purpose'),
-                            'uses': sem.get('uses', []),
-                        })
+            pc_path = rdir / 'page-catalog.json'
+            pages = w.read_json(pc_path).get('pages', []) if pc_path.is_file() else []
+            excluded = {page['slide'] for page in pages if page.get('excluded_reason')}
+            stats['excluded_pages'] += len(excluded)
+            if kind in {'both', 'pages'} and pages:
+                for page in pages:
+                    if not page.get('reviewed') or page['slide'] in excluded:
+                        continue
+                    stats['pages_scanned'] += 1
+                    sem = page.get('semantics') or {}
+                    search_blob = ' '.join([
+                        sem.get('purpose', ''),
+                        sem.get('pattern', ''), sem.get('layout_group', ''),
+                        ' '.join(sem.get('uses', [])),
+                    ])
+                    relevance = _match_score(tokens, search_blob, template_text)
+                    if relevance is None:
+                        continue
+                    s_num = page['slide']
+                    prev = rdir / 'previews' / f'slide-{s_num:03d}.png'
+                    if not prev.is_file():
+                        continue
+                    score = relevance + prof_bonus + donor_bonus + (5 if lbl.get('clean_branding') else 0)
+                    page_hits.append({
+                        'kind': 'page',
+                        'score': score,
+                        'template_id': tid,
+                        'template_name': t_name,
+                        'donor_only': is_donor,
+                        'profiles': t_profiles,
+                        'source_slide': s_num,
+                        'source_pptx': source_pptx,
+                        'preview': str(prev),
+                        'pattern': sem.get('pattern'),
+                        'purpose': sem.get('purpose'),
+                        'page_role': sem.get('page_role'),
+                        'primary_shapes': sem.get('primary_shapes', []),
+                        'review_note': sem.get('review_note'),
+                        'brand_note': lbl.get('brand_note'),
+                        'uses': sem.get('uses', []),
+                    })
 
             if kind in {'both', 'components'}:
                 reg_path = rdir / 'registry.json'
                 if reg_path.is_file():
+                    registry_hash = w.sha(reg_path)
                     for rec in w.read_json(reg_path).get('components', []):
                         stats['components_scanned'] += 1
-                        if content_shape and rec.get('content_shape') != content_shape:
+                        if rec['source_slide'] in excluded:
+                            continue
+                        registered = rec.get('reviewed') is True and rec.get('usable') is True
+                        stats['reviewed_usable'] += int(registered)
+                        shapes = rec.get('content_shapes') or ([rec['content_shape']] if rec.get('content_shape') else [])
+                        if content_shape and content_shape not in shapes:
                             continue
                         if item_count is not None:
                             rec_count = rec.get('item_count')
                             if not isinstance(rec_count, int) or abs(rec_count - item_count) > item_tolerance:
                                 continue
                         search_blob = ' '.join([
-                            t_name, t_purpose, rec.get('name', ''),
-                            rec.get('use_when', ''), rec.get('content_shape', ''),
+                            rec.get('name') or '', rec.get('description') or '',
+                            rec.get('use_when', ''), ' '.join(shapes),
                             ' '.join(rec.get('tags', [])),
                         ])
-                        tok_hits = _score_tokens(tokens, search_blob)
-                        if tokens and tok_hits == 0:
+                        relevance = _match_score(tokens, search_blob, template_text)
+                        if relevance is None:
                             continue
                         crop = rec.get('preview')
                         prev = (rdir / crop.replace('\\', '/')) if crop else None
@@ -323,7 +388,15 @@ def find_assets(
 
                         count_bonus = 10 if (item_count is not None and rec.get('item_count') == item_count) else 0
                         scale_bonus = 8 if scale_info.get('fits_with_safe_scale') else (-10 if scale_info and not scale_info.get('fits_with_safe_scale') else 0)
-                        score = tok_hits * 18 + prof_bonus + donor_bonus + count_bonus + scale_bonus
+                        score = relevance + prof_bonus + donor_bonus + count_bonus + scale_bonus
+                        if not registered:
+                            inventory.append({
+                                'kind': 'inventory', 'score': score, 'template_id': tid, 'template_name': t_name,
+                                'source_pptx': source_pptx, 'source_slide': rec['source_slide'], 'shape_id': rec['shape_id'],
+                                'name': rec.get('name'), 'preview': str(prev), 'reviewed': bool(rec.get('reviewed')),
+                                'usable': bool(rec.get('usable')), 'limits': rec.get('limits', []),
+                            })
+                            continue
 
                         slots = [s for s in rec.get('slots', []) if not s.get('static')]
                         hint = {
@@ -338,6 +411,7 @@ def find_assets(
                                 'library': str(root),
                                 'component_id': rec['component_id'],
                                 'revision': rev,
+                                'registry_sha256': registry_hash,
                             },
                         }
                         if target_theme:
@@ -346,6 +420,11 @@ def find_assets(
                         if scale_info.get('fits_with_safe_scale') and scale_info['suggested_scale'] < 0.999:
                             hint['scale'] = scale_info['suggested_scale']
 
+                        status = 'target_required'
+                        if not source_pptx or not Path(source_pptx).is_file():
+                            status = 'missing_source'
+                        elif any(slot.get('kind') == 'image' for slot in slots):
+                            status = 'image_slots'
                         comp_hits.append({
                             'kind': 'component',
                             'score': score,
@@ -354,19 +433,27 @@ def find_assets(
                             'donor_only': is_donor,
                             'component_id': rec['component_id'],
                             'name': rec.get('name'),
-                            'content_shape': rec.get('content_shape'),
+                            'content_shape': content_shape or (shapes[0] if shapes else None),
+                            'content_shapes': shapes,
                             'item_count': rec.get('item_count'),
                             'source_slide': rec['source_slide'],
                             'shape_id': rec['shape_id'],
                             'native_size_pt': [w_pt, h_pt],
                             'editable_slots': len(slots),
                             'preview': str(prev),
-                            'import_hint': hint,
+                            'import_hint': hint if status == 'target_required' else None,
+                            'import_status': status,
+                            'brand_note': lbl.get('brand_note'),
+                            'table_grid': rec.get('table_grid'),
                             **scale_info,
                         })
 
     page_hits.sort(key=lambda x: (-x['score'], x['template_id'], x['source_slide']))
-    comp_hits.sort(key=lambda x: (-x['score'], x['template_id'], x['source_slide'], str(x['shape_id'])))
+    if target_theme and comp_hits:
+        _preflight_imports(comp_hits, w.entries(target_pptx), target_theme)
+    comp_hits.sort(key=lambda x: (bool(target_theme and not x['import_hint']), -x['score'],
+                                  x['template_id'], x['source_slide'], str(x['shape_id'])))
+    inventory.sort(key=lambda item: -item['score'])
     top_pages = page_hits[:top_k]
     top_comps = comp_hits[:top_k]
 
@@ -391,6 +478,7 @@ def find_assets(
         'library_stats': stats,
         'target_theme': target_theme,
         'components': top_comps,
+        'inventory': inventory[:top_k],
         'pages': top_pages,
         'contact_sheet': sheet_info,
     }

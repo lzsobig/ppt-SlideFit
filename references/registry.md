@@ -22,6 +22,23 @@ python scripts/registry.py ingest sources/template.pptx --previews validation/te
 
 原文件移动后直接使用入库返回的 template_id；后续填充从缓存原稿执行，不依赖原文件路径。缓存只在本机，不能把用户模板、截图或标注提交到 GitHub。
 
+## 快速检索和复用
+
+先运行 `python scripts/workbench.py doctor --check-library` 查看当前库的实际份数。已有原件时按完整 SHA-256 复用缓存。已采集的移动云盘文件先在本机检查 `.harvest-manifest.json`。用户只要求套用本地素材时，无需登录或重新下载。
+
+```powershell
+py -3 scripts/workbench.py find-assets --profile research --query "鱼骨图" --kind pages
+py -3 scripts/workbench.py find-assets --profile research --query "技术路线图" --shape parallel_points --items 3 --tolerance 0 --kind components
+```
+
+- `pages` 给出审阅过的原页、页号、版式用途和预览。含图表、复杂连线或动画的框架优先用整页。阅读 `brand_note` 并检查原页、版式和母版，模板名字不能证明校名已全部替换。
+- `components` 只列审阅后可复用的组件。`--shape` 检查组件支持的全部内容类型。未传 `--target` 时，`target_required` 只表示有注册信息。跨稿时附加 `--target "目标稿.pptx"`，需要限制尺寸时加 `--region-pt "左,上,宽,高"`，四项均填磅数。
+- `style_checked` 表示原生对象、画幅和显式样式通过本次预检。使用非空的 `import_hint` 时仍需量出位置和保护对象，填写 `destination_slide`、`position_emu`、`protect_shape_ids`、`purpose` 和注册 schema 要求的 `props`。表格使用 `table.cells`。实际执行还会校验注册修订、内容、位置、遮挡与配色。替换模板或更新修订后重新检索。
+- `use_source_slide` 和 `image_slots` 优先在原稿回填或用原页，查看 `import_note` 了解具体限制。`region_too_small` 需换区域或版式。`source_changed` 或 `missing_source` 先查本地库。画幅不同时不要直接把纵向技术路线组件套到宽屏稿。
+- `inventory` 是待确认或不适合直接导入的对象预览，不附导入计划。统计中的 `components_scanned` 是扫描数量，已审阅可用数量见 `reviewed_usable`。
+
+广告、教程、空白和存在明显问题的页面在页标注中加入 `"excluded_pages": [{"slide": 2, "reason": "模板使用教程"}]`。页号不得与 `pages` 重复。用原稿和同一次实渲的哈希绑定标注，再执行 `registry.py ingest`。检索时排除这些页，仍可在原文件中手动查看。仅作组件来源的套件在库根 `template-labels.json` 标为 `donor_only`。旧版标为 `archived`，用户指定旧稿时仍能检查该稿。
+
 ## 槽位标注与真实变体
 
 语义标注沿用 [组件目录](components.md) 的 source_sha256、component_id、name、content_shapes、item_count 和 review_note，可增加 description、tags、slots 和 variants：

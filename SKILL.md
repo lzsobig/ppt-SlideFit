@@ -19,7 +19,7 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 ## 开始
 
-所有脚本路径相对本 skill，运行时解析为绝对路径。先运行 `python scripts/workbench.py doctor`；核心需要 Python 3.10+、lxml、Pillow，Windows 实际渲染需要 PowerPoint 与 pywin32。缺失时可运行 `python -m pip install -r scripts/requirements-core.txt`，不默认装 TeX、Graphviz 或 LibreOffice。`doctor` 的 `skill_install` 必须为 `ok: true`；从源码更新后运行 `powershell -ExecutionPolicy Bypass -File scripts/install_skill.ps1 -Destination <Codex skills 目录>`，避免只同步部分文件。
+所有脚本路径相对本 skill，运行时解析为绝对路径。先运行 `python scripts/workbench.py doctor`。核心需要 Python 3.10+、lxml、Pillow，Windows 实际渲染需要 PowerPoint 与 pywin32。缺失时可运行 `python -m pip install -r scripts/requirements-core.txt`，不默认装 TeX、Graphviz 或 LibreOffice。`doctor` 的 `skill_install` 必须为 `ok: true`。从源码更新后运行 `powershell -ExecutionPolicy Bypass -File scripts/install_skill.ps1 -Destination "<目标 Codex 目录>\skills\ppt-slidefit"`，目标须指向技能自身的目录。
 
 如果用户问正在用的是不是最新版，从源码运行 `python scripts/workbench.py doctor --against-install <实际加载的技能目录>`。安装清单通过只代表该副本与自己的清单一致。检查宿主实际加载路径，和源码比对后再答。
 
@@ -108,7 +108,7 @@ python scripts/workbench.py deliver exports/filled.pptx --template sources/templ
 - 文字放不下：先精简冗余但保留事实；用户允许时可在保持整体构图和可读性的前提下适度调整字号与框大小，再考虑换原页或拆页。不为了塞下内容连续缩字，不堆密集小字，不默认挪动背景装饰。
 - 图片换内容、保留原框和效果。普通图片和带图片填充的原生矩形都可直接替换。照片可用裁剪填充与焦点；科研证据图用 `fit: contain` 保住图例和坐标，按图的阅读尺寸选择矩形框或换页。图片替换不能污染其他复用页上的同源图片。
 - 装饰按页的需要借用。导入整页或组件前检查画幅、字号、主题、线条和圆角。可适配的原生组件对齐目标稿的样式后实渲，检查与前后页的节奏和视觉一致性。
-- 跨模板借文字框、组合或原生表格时，用 [workbench.py import-objects](references/object-import.md) 读入同一份多来源计划。需要从 20 套主模板 + 13 套供体库快速找图/找组件时，先运行 `python scripts/workbench.py find-assets --query "..." --profile <profile> --target sources/template.pptx --contact-sheet validation/contact-sheet.png` 一眼看联系表选型；跨模板导入可直接在 plan 条目中开启 `"auto_theme_adapt": true`（自动对齐目标主模板主色系与字体并保留明暗层次）及安全等比缩放 `"scale"`（`0.75–1.15`）。按页面用途、尺寸和单元格结构检索，实际看过供体预览后再决定。表格可以回填单元格、改列宽行高和替换旧表。成稿用 PowerPoint 查排版和可编辑性。
+- 跨模板借文字框、组合或原生表格时，用 [workbench.py import-objects](references/object-import.md) 读入同一份多来源计划。需要从当前主模板和供体库查找整页或组件时，先运行 `python scripts/workbench.py find-assets --query "..." --profile <profile> --target sources/template.pptx --contact-sheet validation/contact-sheet.png` 查看候选预览。优先用 `pages` 找整页，`components` 只列已审阅且结构可复用的组件。`inventory` 仅用于查看原物件。跨稿先传入 `--target`。仅对 `import_status` 为 `style_checked` 的候选按 [本地检索](references/registry.md#快速检索和复用) 补全 `import_hint`，其余参考 `import_note` 在原稿回填或换用整页。导入支持 `"auto_theme_adapt": true`（自动对齐目标主模板主色系与字体并保留明暗层次）及安全等比缩放 `"scale"`（`0.75–1.15`）。按页面用途、尺寸和单元格结构检索，实际看过供体预览后再决定。表格可以回填单元格、改列宽行高和替换旧表。成稿用 PowerPoint 查排版和可编辑性。
 - 普通表格和受支持的原生图表可更新数据；不改行列结构。SmartArt、复杂组合图表、链接图片、特殊效果和空文字框的限制见填充接口；不要静默栅格化或擅自重画。
 - 标题、正文、关键数字、原生图表、表格、公式、标签、来源和页脚必须保持可编辑。论文原图、真实截图、照片和复杂非文字视觉可以是独立图片；不把整页图片当作正式内容页。
 - 不额外加载一整套从零设计/科研流程。公式密集时可使用已有科学工具准备公式，尽量匹配模板；需要新增公式对象时单独验证，不承诺图片公式可编辑。

@@ -53,6 +53,37 @@ class FontsTests(unittest.TestCase):
         self.assertEqual(result['fonts'][0]['matches'][0]['missing_characters'], 'B')
         self.assertEqual(result['fonts'][0]['matches'][0]['status'], 'resource')
 
+    def test_local_font_configuration_distinguishes_missing_resource_and_installed(self):
+        config = self.root / 'local-font-resources.json'
+        missing = self.root / 'unavailable'
+        fonts.w.write_json(config, {'resource_roots': ['.', '.', str(missing)]})
+        configured = fonts.configured_roots(self.root)
+        self.assertEqual(configured, [self.root.resolve(), missing.resolve()])
+        with patch.object(fonts, 'configured_roots', return_value=configured), patch.object(fonts, 'installed_paths', return_value=[]):
+            result = fonts.scan(self.make_deck('A中', 'local.pptx'), [], self.root / 'local.json')
+        self.assertEqual(result['unavailable_roots'], [str(missing.resolve())])
+        self.assertEqual(result['fonts'][0]['matches'][0]['status'], 'resource')
+        self.assertFalse(result['fonts'][0]['installed_with_coverage'])
+        fonts.w.write_json(config, {'resource_roots': 'invalid'})
+        with self.assertRaisesRegex(ValueError, 'resource_roots'):
+            fonts.configured_roots(self.root)
+
+    def test_windows_menu_alias_must_match_the_installed_font_name_table(self):
+        path = self.make_deck('A中', 'menu.pptx')
+        record = fonts.font_records(self.file)[0]
+        record['names'] = ['SlideFit Different Menu Name']
+        with patch.object(fonts, 'installed_paths', return_value=[self.file]), \
+                patch.object(fonts, 'font_records', return_value=[record]), \
+                patch.object(fonts, 'configured_roots', return_value=[]), \
+                patch.object(fonts, 'windows_face_hash', return_value=record['name_table_sha256']) as lookup:
+            result = fonts.scan(path, [], self.root / 'alias.json')
+            self.assertTrue(result['ready_for_render_review'])
+            self.assertEqual(result['fonts'][0]['matches'][0]['windows_alias'], 'SlideFit Synthetic')
+            lookup.return_value = 'a' * 64
+            self.assertFalse(fonts.scan(path, [], self.root / 'other.json')['ready_for_render_review'])
+            lookup.return_value = None
+            self.assertFalse(fonts.scan(path, [], self.root / 'fallback.json')['ready_for_render_review'])
+
     def test_supported_coverage_and_complex_script(self):
         with patch.object(fonts, 'installed_paths', return_value=[self.file]):
             result = fonts.scan(self.make_deck('A中', 'valid.pptx'), [], self.root / 'valid.json')
@@ -200,6 +231,63 @@ class FontsTests(unittest.TestCase):
         native.gdi32.AddFontResourceExW.assert_called_once()
         self.assertEqual(native.kernel32.ReleaseMutex.call_count, 2)
         self.assertEqual(native.kernel32.CloseHandle.call_count, 2)
+
+    def test_system_registration_uses_windows_fonts_and_is_idempotent(self):
+        registry, native, values = self.installer_mocks()
+        registry.HKEY_LOCAL_MACHINE = 2
+        registry.CreateKey = Mock(side_effect=registry.CreateKey)
+        native.shell32 = types.SimpleNamespace(IsUserAnAdmin=Mock(return_value=True))
+        windows = self.root / 'Windows'
+        folder = windows / 'Fonts'
+        folder.mkdir(parents=True)
+        with self.install_context(registry, native), patch.dict(fonts.os.environ, {'WINDIR': str(windows)}):
+            result = fonts.install(self.file, scope='system', notify=False)
+            self.assertEqual(result['scope'], 'system')
+            self.assertEqual(Path(result['path']).parent, folder)
+            self.assertEqual(set(values.values()), {Path(result['path']).name})
+            self.assertEqual(result['registration_names'], list(values))
+            registry.CreateKey.assert_called_with(registry.HKEY_LOCAL_MACHINE, fonts.FONT_KEY)
+            self.assertTrue(fonts.install(self.file, scope='system')['already_registered'])
+            previous_key = result['registration_names'][0]
+            alternate = previous_key.replace(' (TrueType)', ' (OpenType)')
+            values[alternate] = values.pop(previous_key)
+            reused = fonts.install(self.file, scope='system')
+            self.assertTrue(reused['already_registered'])
+            self.assertEqual(reused['registration_names'], [alternate])
+            native.gdi32.AddFontResourceExW.assert_called_once()
+            native.user32.SendMessageTimeoutW.assert_not_called()
+            Path(result['path']).write_bytes(b'different file')
+            with self.assertRaisesRegex(ValueError, 'different font version'):
+                fonts.install(self.file, scope='system')
+            self.assertEqual(Path(result['path']).read_bytes(), b'different file')
+
+    def test_system_rollback_removes_only_the_new_registration(self):
+        registry, native, values = self.installer_mocks(flush_error=True)
+        registry.HKEY_LOCAL_MACHINE = 2
+        native.shell32 = types.SimpleNamespace(IsUserAnAdmin=Mock(return_value=True))
+        windows = self.root / 'Windows'
+        folder = windows / 'Fonts'
+        folder.mkdir(parents=True)
+        keep = folder / 'existing.ttf'
+        keep.write_bytes(b'preexisting')
+        values['Existing (TrueType)'] = keep.name
+        with self.install_context(registry, native), patch.dict(fonts.os.environ, {'WINDIR': str(windows)}):
+            with self.assertRaisesRegex(OSError, 'flush failed'):
+                fonts.install(self.file, scope='system')
+        self.assertEqual(values, {'Existing (TrueType)': keep.name})
+        self.assertEqual(list(folder.iterdir()), [keep])
+        native.gdi32.RemoveFontResourceExW.assert_called_once()
+
+    def test_system_scope_does_not_fall_back_or_write_without_permission(self):
+        registry, native, values = self.installer_mocks()
+        native.shell32 = types.SimpleNamespace(IsUserAnAdmin=Mock(return_value=False))
+        with self.install_context(registry, native):
+            with self.assertRaises(PermissionError):
+                fonts.install(self.file, scope='system')
+            with self.assertRaisesRegex(ValueError, 'scope'):
+                fonts.install(self.file, scope='other')
+        self.assertFalse(values)
+        native.gdi32.AddFontResourceExW.assert_not_called()
 
     def test_busy_installer_makes_no_font_change(self):
         registry, native, values = self.installer_mocks()

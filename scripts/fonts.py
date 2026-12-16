@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read declared run fonts, inspect local libraries, and install one verified user font."""
+"""Check declared fonts, inspect local libraries and install verified Windows fonts."""
 from __future__ import annotations
 
 import argparse
@@ -66,7 +66,8 @@ def font_records(path):
             if not names:
                 raise ValueError('Font file has no usable family names')
             full = next((n.toUnicode() for n in font['name'].names if n.nameID == 4 and n.platformID == 3), names[0])
-            result.append({'path': str(path), 'face_index': index, 'names': names, 'full_name': full})
+            result.append({'path': str(path), 'face_index': index, 'names': names, 'full_name': full,
+                           'name_table_sha256': hashlib.sha256(font.getTableData('name')).hexdigest()})
         return result
     finally:
         if collection:
@@ -96,6 +97,67 @@ def installed_paths():
         except FileNotFoundError:
             continue
     return sorted(result)
+
+
+def windows_face_hash(name):
+    """Resolve a Windows menu alias only if GDI selected it without font substitution."""
+    if sys.platform != 'win32' or not name or len(name) > 31:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    gdi = ctypes.WinDLL('gdi32')
+    gdi.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi.CreateCompatibleDC.restype = wintypes.HDC
+    gdi.CreateFontW.argtypes = [ctypes.c_int] * 5 + [wintypes.DWORD] * 8 + [wintypes.LPCWSTR]
+    gdi.CreateFontW.restype = wintypes.HANDLE
+    gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+    gdi.SelectObject.restype = wintypes.HANDLE
+    gdi.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi.DeleteDC.argtypes = [wintypes.HDC]
+    gdi.GetTextFaceW.argtypes = [wintypes.HDC, ctypes.c_int, wintypes.LPWSTR]
+    gdi.GetFontData.argtypes = [wintypes.HDC, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
+    gdi.GetFontData.restype = wintypes.DWORD
+    context = gdi.CreateCompatibleDC(None)
+    if not context:
+        return None
+    selected = previous = None
+    try:
+        selected = gdi.CreateFontW(-42, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, name)
+        if not selected:
+            return None
+        previous = gdi.SelectObject(context, selected)
+        resolved = ctypes.create_unicode_buffer(128)
+        if not previous or not gdi.GetTextFaceW(context, len(resolved), resolved):
+            return None
+        if resolved.value.casefold() != name.casefold():
+            return None
+        table = int.from_bytes(b'name', 'little')
+        size = gdi.GetFontData(context, table, 0, None, 0)
+        if not 0 < size <= 16 * 1024 * 1024:
+            return None
+        buffer = ctypes.create_string_buffer(size)
+        if gdi.GetFontData(context, table, 0, buffer, size) == size:
+            return hashlib.sha256(buffer.raw).hexdigest()
+        return None
+    finally:
+        if previous:
+            gdi.SelectObject(context, previous)
+        if selected:
+            gdi.DeleteObject(selected)
+        gdi.DeleteDC(context)
+
+
+def configured_roots(skill_dir=None):
+    base = Path(skill_dir) if skill_dir else Path(__file__).resolve().parents[1]
+    config = base / 'local-font-resources.json'
+    if not config.is_file():
+        return []
+    settings = w.read_json(config)
+    roots = settings.get('resource_roots') if isinstance(settings, dict) else None
+    if not isinstance(roots, list) or any(not isinstance(root, str) or not root.strip() for root in roots):
+        raise ValueError('local-font-resources.json requires a list of resource_roots')
+    return list(dict.fromkeys((base / root).resolve() for root in roots))
 
 
 def scan(source, roots, output):
@@ -129,7 +191,9 @@ def scan(source, roots, output):
                     continue
                 needed.setdefault(name, set()).update(chars)
     paths = {p: 'installed' for p in installed_paths()}
-    for raw in roots:
+    configured = configured_roots()
+    available = [root for root in configured if root.is_dir()]
+    for raw in dict.fromkeys([*available, *(Path(item).resolve() for item in roots)]):
         root = Path(raw).resolve()
         if not root.is_dir():
             raise ValueError('Font resource root does not exist')
@@ -146,6 +210,11 @@ def scan(source, roots, output):
     from fontTools.ttLib import TTFont
     for name, chars in sorted(needed.items()):
         matches = [dict(r) for r in inventory if name.casefold().lstrip('@') in {n.casefold().lstrip('@') for n in r['names']}]
+        if not any(match['status'] == 'installed' for match in matches):
+            menu_hash = windows_face_hash(name.lstrip('@'))
+            if menu_hash:
+                matches.extend(dict(record, windows_alias=name) for record in inventory
+                               if record['status'] == 'installed' and record.get('name_table_sha256') == menu_hash)
         matches.sort(key=lambda r: (r['status'] != 'installed', r['path'], r['face_index']))
         for match in matches:
             font = TTFont(match['path'], fontNumber=match['face_index'], lazy=True)
@@ -161,6 +230,8 @@ def scan(source, roots, output):
                       'embedded': embedded_matches, 'embedded_subset_requires_render_review': subset_risk,
                       'missing_full_font_with_embedded_subset': subset_risk and not usable, 'matches': matches})
     result = {'schema': 'ppt-slidefit-font-preflight.v1', 'source_pptx': str(source), 'source_sha256': hashlib.sha256(snapshot).hexdigest(),
+              'configured_roots': [str(root) for root in configured],
+              'unavailable_roots': [str(root) for root in configured if root not in available],
               'fonts': fonts, 'embedded_fonts': embedded, 'unresolved_inheritance': unresolved, 'font_read_errors': errors,
               'ready_for_render_review': bool(fonts) and all(f['installed_with_coverage'] for f in fonts) and not unresolved,
               'limits': 'Declared native runs only; themes/master/defaults and CS scripts require separate review. Embedded EOT subset headers are inspected, not decoded. A subset cannot prove new-character coverage. Even with full installed fonts, inspect actual rendering for embedded font precedence.'}
@@ -196,7 +267,9 @@ def remap(source, plan_path, output):
             raise ValueError('Replacement font file must already be installed')
         index = mapping.get('face_index', 0)
         records = font_records(path)
-        if type(index) is not int or index < 0 or index >= len(records) or new not in records[index]['names']:
+        if type(index) is not int or index < 0 or index >= len(records):
+            raise ValueError('Replacement family does not match font metadata')
+        if new not in records[index]['names'] and windows_face_hash(new) != records[index]['name_table_sha256']:
             raise ValueError('Replacement family does not match font metadata')
         # Verify inherited/theme text and chart caches conservatively in all dependencies.
         # Exclude a character only when its run explicitly selects another literal face.
@@ -253,10 +326,17 @@ def remap(source, plan_path, output):
     return report
 
 
-def install(path):
+def notify_font_change():
+    import ctypes
+    return bool(ctypes.windll.user32.SendMessageTimeoutW(0xffff, 0x001D, 0, 0, 0x0002, 2000, None))
+
+
+def install(path, *, scope='user', notify=True):
     """Serialize this installer's processes before checking or changing font state."""
     if sys.platform != 'win32':
-        raise ValueError('Current-user installer requires Windows')
+        raise ValueError('Font installation requires Windows')
+    if scope not in ('user', 'system'):
+        raise ValueError('Choose user or system font scope')
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.windll.kernel32
@@ -275,7 +355,7 @@ def install(path):
         if status not in (0, 0x80):
             raise RuntimeError('Another font installation is active; retry later')
         acquired = True
-        return _install_one(path)
+        return _install_one(path, scope=scope, notify=notify)
     finally:
         try:
             if acquired:
@@ -284,32 +364,53 @@ def install(path):
             kernel.CloseHandle(handle)
 
 
-def _install_one(path):
-    """Install one user font while the interprocess mutex is held."""
+def _install_one(path, *, scope='user', notify=True):
+    """Install one font while the interprocess mutex is held."""
     import winreg
     import ctypes
     path = Path(path).resolve(); payload = path.read_bytes(); records = font_records(path)
     digest = hashlib.sha256(payload).hexdigest()
     if w.sha(path) != digest:
         raise ValueError('Font changed during inspection')
-    directory = Path(os.environ['LOCALAPPDATA']) / 'Microsoft/Windows/Fonts'
-    directory.mkdir(parents=True, exist_ok=True)
+    if scope == 'system':
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            raise PermissionError('System-wide font installation requires an administrator')
+        directory = Path(os.environ['WINDIR']) / 'Fonts'
+        if not directory.is_dir() or directory.is_symlink():
+            raise ValueError('Windows system font folder is unavailable')
+        hive = winreg.HKEY_LOCAL_MACHINE
+    else:
+        directory = Path(os.environ['LOCALAPPDATA']) / 'Microsoft/Windows/Fonts'
+        directory.mkdir(parents=True, exist_ok=True)
+        hive = winreg.HKEY_CURRENT_USER
     destination = directory / (path.stem + '-' + digest[:12] + path.suffix.lower())
-    keys = list(dict.fromkeys(record['full_name'] + ' (TrueType)' for record in records))
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, FONT_KEY) as key:
+    target_value = destination.name if scope == 'system' else str(destination)
+    suffix = ' (OpenType)' if scope == 'system' and path.suffix.lower() in {'.otf', '.otc'} else ' (TrueType)'
+    keys = list(dict.fromkeys(record['full_name'] + suffix for record in records))
+    if any(not record['full_name'].strip() or '\x00' in record['full_name'] for record in records):
+        raise ValueError('Invalid full font name')
+    with winreg.CreateKey(hive, FONT_KEY) as key:
         registered = []
         for name in keys:
-            try:
-                old, _ = winreg.QueryValueEx(key, name)
-                if not Path(old).is_file() or hashlib.sha256(Path(old).read_bytes()).hexdigest() != digest:
+            other_suffix = ' (TrueType)' if suffix == ' (OpenType)' else ' (OpenType)'
+            candidates = (name, name.removesuffix(suffix) + other_suffix)
+            for candidate in candidates:
+                try:
+                    old, _ = winreg.QueryValueEx(key, candidate)
+                except FileNotFoundError:
+                    continue
+                if not isinstance(old, str):
+                    raise ValueError('Unexpected font registration value')
+                existing = directory / old
+                if not existing.is_file() or w.sha(existing) != digest:
                     raise ValueError('A different font version is already registered; do not overwrite it')
-                registered.append(old)
-            except FileNotFoundError:
-                pass
+                registered.append((candidate, str(existing)))
         if registered:
             if len(registered) != len(keys):
                 raise ValueError('Only some collection faces are registered; inspect before retrying')
-            return {'installed': True, 'already_registered': True, 'path': registered[0], 'sha256': digest, 'faces': records}
+            return {'installed': True, 'already_registered': True, 'scope': scope,
+                    'registration_names': [item[0] for item in registered],
+                    'path': registered[0][1], 'sha256': digest, 'faces': records}
         if destination.exists():
             raise ValueError('Destination file already exists without the expected registration; inspect before retrying')
         added = []
@@ -329,15 +430,17 @@ def _install_one(path):
                     pass
                 else:
                     raise ValueError('Font registration changed concurrently; leaving it intact')
-                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, str(destination)); added.append(name)
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, target_value)
+                added.append(name)
             winreg.FlushKey(key)
-            ctypes.windll.user32.SendMessageTimeoutW(0xffff, 0x001D, 0, 0, 0x0002, 2000, None)
+            if notify:
+                notify_font_change()
         except Exception as original:
             rollback_errors = []
             for name in added:
                 try:
                     value, _ = winreg.QueryValueEx(key, name)
-                    if value == str(destination):
+                    if value == target_value:
                         winreg.DeleteValue(key, name)
                 except Exception as exc:
                     rollback_errors.append(str(exc))
@@ -354,7 +457,8 @@ def _install_one(path):
             if rollback_errors:
                 raise RuntimeError(f'Font installation failed: {original}; rollback errors: {rollback_errors}') from original
             raise
-    return {'installed': True, 'already_registered': False, 'path': str(destination), 'sha256': digest, 'faces': records,
+    return {'installed': True, 'already_registered': False, 'scope': scope, 'registration_names': keys,
+            'path': str(destination), 'sha256': digest, 'faces': records,
             'next_action': 'Use a fresh renderer instance and visually verify the requested characters'}
 
 
@@ -362,6 +466,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__); sub = parser.add_subparsers(dest='command', required=True)
     scanner = sub.add_parser('scan'); scanner.add_argument('source'); scanner.add_argument('--resource-root', action='append', default=[]); scanner.add_argument('-o', '--output', required=True)
     installer = sub.add_parser('install'); installer.add_argument('font_file')
+    installer.add_argument('--scope', choices=['user', 'system'], default='user')
     mapper = sub.add_parser('remap'); mapper.add_argument('source'); mapper.add_argument('plan'); mapper.add_argument('-o', '--output', required=True)
     args = parser.parse_args()
     if args.command == 'scan':
@@ -371,4 +476,4 @@ if __name__ == '__main__':
         result = remap(args.source, args.plan, args.output)
         print({'changed_parts': len(result['changed_parts']), 'visual_review': result['visual_review']})
     else:
-        print(install(args.font_file))
+        print(install(args.font_file, scope=args.scope))

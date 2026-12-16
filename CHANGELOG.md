@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-12 — 字体安装增强、排除页过滤与跨库导入预检
+
+- **字体管理增强（`scripts/fonts.py`、[字体资源](references/font-resources.md)）**：支持从 `local-font-resources.json` 自动读取 `resource_roots`、通过 `windows_face_hash` 识别 Windows 菜单别名（`windows_alias`），并为 `install` 增加 `--scope user|system` 系统级/用户级安装及 `notify_font_change` 字体变更广播。
+- **排除页与归档过滤（`scripts/page_design.py`、`scripts/library_discovery.py`、`scripts/recommend.py`）**：支持在页标注中声明 `excluded_pages` 标记广告、教程或空白页；整页/组件检索与推荐自动过滤 `excluded_reason` 页面与非目标 `archived` 模板，并支持在模板选型告警中透出 `brand_note`。
+- **跨库导入预检与样式显式化（`scripts/asset_finder.py`、`scripts/import_objects.py`、[注册表规范](references/registry.md)、[SKILL.md](SKILL.md)）**：升级 `find-assets` 的跨库候选打分、目标稿预检（`style_checked` / `import_status` / `import_note`）与区域约束校验；在 `import_objects.py` 中增加 `merge_solid_outline` 与 `prepare_donor` 预处理，并补充对应单元测试覆盖。
+
 ## 2026-12-08 — 跨模板资产检索、联系表预览与自动主题适配
 
 - 新增 `scripts/asset_finder.py` 与 `workbench.py find-assets`：毫秒级扫描 20 套主模板与 13 套供体库，支持 `±item_tolerance` 容差匹配、联系表拼图（`--contact-sheet`）及一键输出带 `auto_theme_adapt` 的 `import_hint`。

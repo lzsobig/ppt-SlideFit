@@ -33,6 +33,7 @@ def local_entries(library, only=None):
                                  name=label.get('name', original_name), family=label.get('family', ident),
                                  design_source=label.get('design_source', ident), purpose=label.get('purpose', ''),
                                  profiles=label.get('profiles'), tone=label.get('tone'),
+                                 brand_note=label.get('brand_note'),
                                  density=label.get('density'), clean_branding=label.get('clean_branding'),
                                  archived=bool(label.get('archived')), donor_only=bool(label.get('donor_only', False)), labeled=bool(label))
         except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -77,8 +78,10 @@ def page_matches(message, entries, target=None, *, include_role_exclusions=False
     pattern = composition_pattern(message)
     candidates = []
     for ident, entry in entries.items():
+        if entry.get('archived') and ident != target:
+            continue
         for page in entry['pages']:
-            if not page['reviewed']:
+            if not page['reviewed'] or page.get('excluded_reason'):
                 continue
             sem = page['semantics']
             purpose = message.get('page_use')
@@ -201,8 +204,11 @@ def component_matches(request, entries, target):
         if not records:
             continue
         donor_data, donor_refs = (package, refs) if ident == target else (w.entries(donor['source']), w.refs(donor['source']))
+        excluded_slides = {page['slide'] for page in entry['pages'] if page.get('excluded_reason')}
         for record in records:
             page = record['source_slide']
+            if page in excluded_slides:
+                continue
             if record.get('table_grid') != grid or ident == target and page == dest:
                 continue
             srcpart = donor_refs[page - 1].part_name
@@ -378,7 +384,7 @@ def select_template(library=None, *, profile='general', query='', tone=None, den
             reasons.append('无第三方高校校徽')
         elif clean is False and not allow_third_party_crest:
             score -= 18
-            item_warnings.append('包含第三方高校校徽，正式使用需清理或替换')
+            item_warnings.append(entry.get('brand_note') or '包含第三方高校校徽，正式使用需清理或替换')
         if tone:
             if entry.get('tone') == tone:
                 score += 25
