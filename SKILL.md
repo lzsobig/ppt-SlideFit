@@ -5,6 +5,10 @@ description: 保持现成 PPTX 模板样式，挑选和复用原页面、文字�
 
 # ppt-SlideFit
 
+论文插图交给 research-diagram-workbench，本技能提供[模板检索与挑图接口](references/paper-figure.md)。
+
+新增版面元素时，避免用字母加竖线、彩色标题条、右上角重复副标题和等宽卡片制造层级。按[图面检查](references/composition-and-review.md)看实渲结果，指定模板原有样式优先。
+
 把已有模板当作可复用的原生 PowerPoint 对象库。默认保留母版、主题、字体、字号、配色、几何位置、段落格式、图片框效果、原有动画和切换。用户的模板优先于个人默认色调或其他设计 skill。内容需来自材料，模板中的旧数据、单位、姓名、页码和图注都不能自动当作事实沿用。
 
 > **红线：严禁手写 `python-pptx` 从零搭版式/画大字报。** 除科研高密度场景明确选用 `workbench.py build-research-deck` 外，**严禁从空白页或删空原页后自己用 `add_shape` / `add_textbox` 拼装整页或画极简金句页**。重做、改版式或新增页面时，复制并原生替换用户模板、从本地库或联网取得的可编辑 PPTX 原页，或通过 `workbench.py import-objects` 借入现成的原生组件。

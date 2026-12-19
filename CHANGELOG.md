@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-19 — 分离论文绘图与幻灯片复用
+
+- 论文插图选型、视觉参考和绘制由 research-diagram-workbench 统一负责。SlideFit 提供科研原页检索、独立挑图偏好与导航刷新接口。
+- 保留模板库发现、PowerPoint 实例探测及对应依赖更新，补入科研原页过滤和挑图测试。
+- 科研原页目录不可读时按本机已审阅快照匹配，校验 PPTX 哈希后从副本重建预览。安装器支持只读列出发布文件，并保留各端本机配置。
+- 增加版面检查，去除新增的装饰编号、标题条和重复说明，保留用户指定原稿的排版。
+
 ## 2026-12-12 — 字体安装增强、排除页过滤与跨库导入预检
 
 - **字体管理增强（`scripts/fonts.py`、[字体资源](references/font-resources.md)）**：支持从 `local-font-resources.json` 自动读取 `resource_roots`、通过 `windows_face_hash` 识别 Windows 菜单别名（`windows_alias`），并为 `install` 增加 `--scope user|system` 系统级/用户级安装及 `notify_font_change` 字体变更广播。

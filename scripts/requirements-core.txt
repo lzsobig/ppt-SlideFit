@@ -1,3 +1,5 @@
 lxml>=4.9
 Pillow>=10
 pywin32>=306; sys_platform == "win32"
+# For the private COM probe when WPS is registered instead of Microsoft Office.
+python-pptx>=1.0; sys_platform == "win32"

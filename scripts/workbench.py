@@ -928,6 +928,7 @@ def main():
     a.add_argument('--kind', choices=['both', 'pages', 'components'], default='both')
     a.add_argument('--target'); a.add_argument('--region-pt')
     a.add_argument('--donor-only', action='store_true')
+    a.add_argument('--mode', choices=['default', 'paper-figure'], default='default')
     a.add_argument('--top-k', type=int, default=6)
     a.add_argument('--contact-sheet'); a.add_argument('-o', '--output'); a.add_argument('--library')
     a = sub.add_parser('deliver', help='Check the exact deck and collect its final visual evidence')
@@ -1058,7 +1059,7 @@ def main():
             query=args.query, profile=args.profile, content_shape=args.shape,
             item_count=args.items, item_tolerance=args.tolerance, kind=args.kind,
             target_pptx=args.target, target_region_pt=region_pt, library=args.library,
-            top_k=args.top_k, contact_sheet=args.contact_sheet, donor_only=args.donor_only,
+            top_k=args.top_k, contact_sheet=args.contact_sheet, donor_only=args.donor_only, mode=args.mode,
         )
         if args.output:
             write_new_json(Path(args.output), result)

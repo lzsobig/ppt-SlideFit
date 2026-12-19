@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$Destination
+    [string]$Destination,
+    [switch]$ListFiles
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,10 +11,10 @@ if ([string]::IsNullOrWhiteSpace($Destination)) {
     $Destination = Join-Path $codexHome 'skills\ppt-slidefit'
 }
 $destination = [IO.Path]::GetFullPath($Destination)
-if ($source.TrimEnd('\', '/') -ieq $destination.TrimEnd('\', '/')) {
+if (-not $ListFiles -and $source.TrimEnd('\', '/') -ieq $destination.TrimEnd('\', '/')) {
     throw 'Destination must differ from the source repository'
 }
-if (Test-Path -LiteralPath $destination) {
+if (-not $ListFiles -and (Test-Path -LiteralPath $destination)) {
     $item = Get-Item -LiteralPath $destination -Force
     if (-not $item.PSIsContainer) {
         throw "Destination is not a directory: $destination"
@@ -21,7 +22,7 @@ if (Test-Path -LiteralPath $destination) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "Refusing to write through a reparse point: $destination"
     }
-} else {
+} elseif (-not $ListFiles) {
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
 }
 
@@ -38,11 +39,18 @@ function Add-SkillFiles([string]$directory) {
             continue
         }
         if ($excludedExtensions -contains $item.Extension.ToLowerInvariant()) { continue }
-        if ($item.Name -eq '.install-manifest.json') { continue }
+        if ($item.Name -in @('.install-manifest.json', '.magpie-library', '.env') -or
+            $item.Name -like 'local-*.json' -or $item.Name -like '.env.*') { continue }
         $files.Add($item)
     }
 }
 Add-SkillFiles $source
+if ($ListFiles) {
+    foreach ($file in $files) {
+        $file.FullName.Substring($source.Length).TrimStart('\', '/').Replace('\','/')
+    }
+    return
+}
 
 function Resolve-SafeTarget([string]$relative) {
     if ([IO.Path]::IsPathRooted($relative) -or (($relative -split '[\\/]') | Where-Object { $_ -eq '..' -or $_ -eq '.' })) { throw 'Non-canonical install path' }
@@ -65,6 +73,9 @@ if (Test-Path -LiteralPath $previousManifest) {
     foreach ($entry in $previous.files) {
         if (-not ($entry.path -is [string]) -or [string]::IsNullOrWhiteSpace($entry.path)) { throw 'Invalid old install entry' }
         $relative = $entry.path.Replace('/', '\')
+        $leaf = Split-Path -Leaf $relative
+        if ($leaf -like 'local-*.json' -or $leaf -in @('.magpie-library', '.env') -or
+            $leaf -like '.env.*') { continue }
         $target = Resolve-SafeTarget $relative
         if (-not $currentNames.ContainsKey($relative) -and (Test-Path -LiteralPath $target)) {
             if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) { throw "Modified obsolete file requires review: $target" }

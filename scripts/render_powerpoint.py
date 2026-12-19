@@ -123,6 +123,59 @@ def compare_slide(previous, current, destination):
         result.save(destination)
 
 
+def _powerpoint():
+    """Avoid WPS hijacking the PowerPoint ProgID without editing the registry."""
+    import os
+    import subprocess
+    import tempfile
+    import time
+    import pythoncom
+    import win32com.client
+    import winreg
+    server = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT,
+                                r'CLSID\{91493441-5A91-11CF-8700-00AA0060263B}\LocalServer32')
+    if 'wpp.exe' not in server.lower():
+        return win32com.client.DispatchEx('PowerPoint.Application')
+    exe = Path(os.environ['ProgramFiles']) / 'Microsoft Office/Root/Office16/POWERPNT.EXE'
+    if not exe.is_file():
+        raise RuntimeError('WPS owns the COM registration and Microsoft PowerPoint was not found')
+    # Start with a private, known empty presentation. Only open the user file after
+    # the caller has set AutomationSecurity. A COM file moniker identifies this copy.
+    from pptx import Presentation
+    with tempfile.TemporaryDirectory(prefix='slidefit-com-') as tmp:
+        probe = Path(tmp) / 'probe.pptx'
+        empty = Presentation()
+        empty.slides.add_slide(empty.slide_layouts[6])
+        empty.save(probe)
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0
+        subprocess.Popen([str(exe), str(probe)], startupinfo=info)
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            rot = pythoncom.GetRunningObjectTable()
+            for name in rot:
+                try:
+                    path = name.GetDisplayName(pythoncom.CreateBindCtx(0), None)
+                except pythoncom.com_error:
+                    continue
+                if path.casefold() != str(probe).casefold():
+                    continue
+                doc = win32com.client.dynamic.Dispatch(rot.GetObject(name).QueryInterface(pythoncom.IID_IDispatch))
+                app = doc.Application
+                doc.Close()
+                del doc
+                for _ in range(40):
+                    try:
+                        probe.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        time.sleep(.1)
+                return app
+            time.sleep(.25)
+        raise RuntimeError('Timed out opening the private PowerPoint instance')
+
+
 def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare_dir=None, pixel_width=1600,
            keep_powerpoint_open=False):
     if sys.platform != 'win32':
@@ -144,7 +197,7 @@ def render(pptx, output, *, slides=None, from_plan=None, skip_pdf=False, compare
     metrics = []
     pdf_error = None
     try:
-        app = win32com.client.DispatchEx('PowerPoint.Application')
+        app = _powerpoint()
         prior_security = app.AutomationSecurity
         # Force-disable document macros before opening; read-only input in temporary directory.
         app.AutomationSecurity = 3

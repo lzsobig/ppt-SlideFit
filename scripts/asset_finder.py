@@ -190,18 +190,44 @@ def _revision_dir(tpl_dir):
     return tpl_dir, 'default'
 
 
-def _score_tokens(tokens, text):
-    hay = text.casefold()
-    return sum(1 for tok in tokens if tok in hay)
+# Each alias family counts once. A page description outweighs a whole-deck label.
+DIAGRAM_GROUPS = (
+    ('流程', '流程图', '工作流', '流程框图', 'flowchart', 'flow', 'process', '算法流程', '实验流程'),
+    ('研究框架', '框架图', '研究框架图', '科研框架图', '框架', 'framework'),
+    ('技术路线图', '路线图', '路线', '技术路线', '研究路线', 'roadmap'),
+    ('架构', '系统架构', '架构图', '系统架构图', '模块图', 'architecture'),
+    ('时间轴', '时间线', '双轨', '里程碑', '发展历程', '技术演进', 'timeline'),
+    ('闭环', '反馈', '循环', '迭代', 'loop'),
+    ('多分支', '分支', '并行', '分流', '汇聚', '汇合', '分叉'),
+)
+ALIASES = {word: group for group in DIAGRAM_GROUPS for word in group}
 
 
 def _match_score(tokens, detail, template):
-    hits = _score_tokens(tokens, detail)
-    if any(term in SPECIFIC_DIAGRAMS for term in tokens) and not any(
-            term in detail.casefold() for term in tokens if term in SPECIFIC_DIAGRAMS):
-        return None
-    total = _score_tokens(tokens, f'{detail} {template}')
-    return total * 18 + hits * 12 if total or not tokens else None
+    detail, template = detail.casefold().replace('native-process', ''), template.casefold()
+    score = 0
+    for term in tokens:
+        group = ALIASES.get(term, (term,))
+        if any(word in detail for word in group):
+            score += 36
+        elif term in SPECIFIC_DIAGRAMS and term not in ALIASES:
+            return None
+        elif any(word in template for word in group):
+            score += 5
+    return score if score or not tokens else None
+
+
+def _diverse(hits):
+    # Keep the complete ranking after the first sheet. Never promote a failed import.
+    counts, front, rest = {}, [], []
+    for item in hits:
+        key = re.sub(r'（[^）]*校徽[^）]*）|[-－]?[0-9]+页全集$', '', item['template_name'])
+        if len(front) < 9 and counts.get(key, 0) < 2:
+            front.append(item)
+            counts[key] = counts.get(key, 0) + 1
+        else:
+            rest.append(item)
+    return front + rest
 
 
 def _preflight_imports(matches, target, theme):
@@ -255,13 +281,31 @@ def find_assets(
     top_k=6,
     contact_sheet=None,
     donor_only=False,
+    mode="default",
+    use_preferences=True,
 ):
     """Search active templates and distinguish registered components from raw objects."""
     root = reg.library_root(library)
+    paper = mode == 'paper-figure'
+    preference_path = root / ('figure-preferences.json' if paper else 'ppt-preferences.json')
+    preferences = w.read_json(preference_path) if use_preferences and preference_path.is_file() else {}
+    scope_path = root / 'diagram-pages.json'
+    diagram_pages = w.read_json(scope_path) if paper and scope_path.is_file() else {}
+    def preference(tid, slide):
+        if diagram_pages and slide not in diagram_pages.get(tid, ()):
+            return None
+        choices = preferences.get('choices', {})
+        if not paper and choices.get(tid) == 'hide':
+            return None
+        choice = choices.get(f'{tid}@{slide}')
+        if choice == 'hide' or (preferences.get('only') and choice != 'keep'):
+            return None
+        return 60 if choice == 'keep' else 0
+
     labels_path = root / 'template-labels.json'
     labels = w.read_json(labels_path) if labels_path.is_file() else {}
     tokens = [tok.strip().casefold() for tok in re.split(r'[\s,，、/]+', query or '') if tok.strip()]
-    prefers_donor = donor_only or any(tok in DIAGRAM_TERMS or tok in SPECIFIC_DIAGRAMS for tok in tokens)
+    prefers_donor = donor_only or any(tok in ALIASES or tok in DIAGRAM_TERMS or tok in SPECIFIC_DIAGRAMS for tok in tokens)
     target_theme = extract_target_theme(target_pptx) if target_pptx else None
 
     page_hits = []
@@ -271,6 +315,7 @@ def find_assets(
              'reviewed_usable': 0, 'excluded_pages': 0}
 
     templates_dir = root / 'templates'
+    snapshot = None
     if templates_dir.is_dir():
         for tpl_dir in sorted(templates_dir.iterdir()):
             if not tpl_dir.is_dir() or not reg.HASH.fullmatch(tpl_dir.name):
@@ -300,8 +345,25 @@ def find_assets(
             prof_bonus = 20 if profile in t_profiles else (8 if profile == 'general' else 0)
             donor_bonus = 12 if (is_donor and prefers_donor) else 0
 
+            if mode == 'paper-figure':
+                donor_bonus = 16 if is_donor else 0
+                prof_bonus = min(prof_bonus, 6)
+
             pc_path = rdir / 'page-catalog.json'
-            pages = w.read_json(pc_path).get('pages', []) if pc_path.is_file() else []
+            from_snapshot = False
+            try:
+                pages = w.read_json(pc_path).get('pages', []) if pc_path.is_file() else []
+            except PermissionError:
+                # Keep current scope and preferences. Never infer component inventory
+                # or reuse another library's review decisions from a page snapshot.
+                if not (paper and kind == 'pages' and diagram_pages and root == reg.library_root(None)):
+                    raise
+                from figure_picker import snapshot_pages
+                if snapshot is None:
+                    snapshot = snapshot_pages()
+                pages = snapshot.get(tid, [])
+                from_snapshot = True
+                stats['snapshot_catalogs'] = stats.get('snapshot_catalogs', 0) + 1
             excluded = {page['slide'] for page in pages if page.get('excluded_reason')}
             stats['excluded_pages'] += len(excluded)
             if kind in {'both', 'pages'} and pages:
@@ -320,9 +382,31 @@ def find_assets(
                         continue
                     s_num = page['slide']
                     prev = rdir / 'previews' / f'slide-{s_num:03d}.png'
-                    if not prev.is_file():
+                    if not from_snapshot and not prev.is_file():
                         continue
                     score = relevance + prof_bonus + donor_bonus + (5 if lbl.get('clean_branding') else 0)
+                    priority = preference(tid, s_num)
+                    if priority is None:
+                        continue
+                    score += priority
+                    if mode == 'paper-figure':
+                        if sem.get('page_role') in {'cover','ending','toc','chapter'}:
+                            continue
+                        uses = sem.get('uses', [])
+                        if any(t in ALIASES and ALIASES[t][0] == '技术路线图' for t in tokens) and '技术路线图' in t_name:
+                            score += 14
+                        if any(t in uses for t in tokens if t not in ALIASES['流程']):
+                            score += 5
+                        if '流程' in uses or '流程图' in uses:
+                            score += 4 if any(t in ALIASES['流程'] for t in tokens) else 0
+                        if '论文插图' in uses:
+                            score += 9 + (3 if '中文' in uses else 0)
+                        if any(term in sem.get('purpose', '') for term in ('计划','汇报','简历','目录')):
+                            score -= 12
+                        if tokens and not _match_score(tokens, search_blob, ''):
+                            continue
+                        if '多分支' in uses and '流程图' in uses and '研究框架' in uses:
+                            score += 4
                     page_hits.append({
                         'kind': 'page',
                         'score': score,
@@ -332,7 +416,7 @@ def find_assets(
                         'profiles': t_profiles,
                         'source_slide': s_num,
                         'source_pptx': source_pptx,
-                        'preview': str(prev),
+                        'preview': None if from_snapshot else str(prev),
                         'pattern': sem.get('pattern'),
                         'purpose': sem.get('purpose'),
                         'page_role': sem.get('page_role'),
@@ -388,7 +472,10 @@ def find_assets(
 
                         count_bonus = 10 if (item_count is not None and rec.get('item_count') == item_count) else 0
                         scale_bonus = 8 if scale_info.get('fits_with_safe_scale') else (-10 if scale_info and not scale_info.get('fits_with_safe_scale') else 0)
-                        score = relevance + prof_bonus + donor_bonus + count_bonus + scale_bonus
+                        priority = preference(tid, rec['source_slide'])
+                        if priority is None:
+                            continue
+                        score = relevance + prof_bonus + donor_bonus + count_bonus + scale_bonus + priority
                         if not registered:
                             inventory.append({
                                 'kind': 'inventory', 'score': score, 'template_id': tid, 'template_name': t_name,
@@ -454,7 +541,15 @@ def find_assets(
     comp_hits.sort(key=lambda x: (bool(target_theme and not x['import_hint']), -x['score'],
                                   x['template_id'], x['source_slide'], str(x['shape_id'])))
     inventory.sort(key=lambda item: -item['score'])
+    if (tokens and prefers_donor) or mode == 'paper-figure':
+        page_hits = _diverse(page_hits)
+        if not target_theme:
+            comp_hits = _diverse(comp_hits)
     top_pages = page_hits[:top_k]
+    for item in top_pages:
+        if item['preview'] is None:
+            from figure_picker import source_preview
+            item['preview'] = str(source_preview(item['source_pptx'], item['template_id'], item['source_slide']))
     top_comps = comp_hits[:top_k]
 
     sheet_info = None
@@ -471,7 +566,7 @@ def find_assets(
     return {
         'schema': SCHEMA,
         'criteria': {
-            'query': query, 'profile': profile, 'content_shape': content_shape,
+            'query': query, 'mode': mode, 'profile': profile, 'content_shape': content_shape,
             'item_count': item_count, 'item_tolerance': item_tolerance,
             'kind': kind, 'donor_only': donor_only, 'target_region_pt': target_region_pt,
         },

@@ -328,6 +328,8 @@ def library_health(library=None):
 def select_template(library=None, *, profile='general', query='', tone=None, density=None,
                     image_ratios=(), allow_third_party_crest=False, top_k=3, include_unlabeled=False):
     entries, warnings = local_entries(library)
+    preferences = reg.library_root(library) / 'ppt-preferences.json'
+    choices = w.read_json(preferences).get('choices', {}) if preferences.is_file() else {}
     academic_profiles = {'research', 'defense', 'paper-review'}
     tokens = [tok.strip().casefold() for tok in re.split(r'[\s,，、/]+', query or '') if tok.strip()]
     ratios = [float(r) for r in image_ratios if r and float(r) > 0]
@@ -350,8 +352,13 @@ def select_template(library=None, *, profile='general', query='', tone=None, den
                 'source_pptx': str(entry['loaded']['source']),
             })
             continue
+        if choices.get(ident) == 'hide':
+            continue
         score = 0.0
         reasons, item_warnings = [], []
+        if choices.get(ident) == 'keep':
+            score += 18
+            reasons.append('已收藏的整套 PPT')
         profiles = entry.get('profiles')
         if isinstance(profiles, list):
             if profile in profiles:
