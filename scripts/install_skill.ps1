@@ -64,6 +64,17 @@ function Resolve-SafeTarget([string]$relative) {
     }
     return $candidate
 }
+function Get-Sha256Hex([string]$FilePath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($FilePath)
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
 $currentNames = @{}
 foreach ($file in $files) { $currentNames[$file.FullName.Substring($source.Length).TrimStart('\', '/').Replace('/', '\')] = $true }
 $obsolete = @()
@@ -78,7 +89,7 @@ if (Test-Path -LiteralPath $previousManifest) {
             $leaf -like '.env.*') { continue }
         $target = Resolve-SafeTarget $relative
         if (-not $currentNames.ContainsKey($relative) -and (Test-Path -LiteralPath $target)) {
-            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) { throw "Modified obsolete file requires review: $target" }
+            if ((Get-Sha256Hex $target) -ne $entry.sha256) { throw "Modified obsolete file requires review: $target" }
             $obsolete += [ordered]@{ path = $relative; target = $target }
         }
     }
@@ -93,7 +104,7 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     $entries += [ordered]@{
         path = ($relative -replace '\\', '/')
-        sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+        sha256 = (Get-Sha256Hex $target)
     }
 }
 
@@ -119,7 +130,7 @@ $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -En
 
 foreach ($entry in $entries) {
     $target = Join-Path $destination ($entry.path -replace '/', '\')
-    $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex $target
     if ($actual -ne $entry.sha256) {
         throw "Install verification failed for $($entry.path)"
     }
